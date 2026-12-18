@@ -1,0 +1,45 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { resolveComponentPaths, renderShim } from '../src/local.js'
+
+test('Windows 使用托管 cmd，源为 ESM，三个 Skill 仍安装到用户共享目录', () => {
+  const root = String.raw`D:\安装路径\Whale Port`
+  const home = String.raw`C:\Users\测试 用户`
+  assert.deepEqual(resolveComponentPaths(root, home, 'win32'), {
+    cli: [root + String.raw`\bin\whaleport.mjs`, home + String.raw`\.local\bin\whaleport.cmd`],
+    'whaleport-cli': [root + String.raw`\skills\whaleport-cli`, home + String.raw`\.agents\skills\whaleport-cli`],
+    'whaleport-http': [root + String.raw`\skills\whaleport-http`, home + String.raw`\.agents\skills\whaleport-http`],
+    'whaleport-mcp': [root + String.raw`\skills\whaleport-mcp`, home + String.raw`\.agents\skills\whaleport-mcp`],
+  })
+  const shim = renderShim('C:\\DSH %Test% & (A)\\node.exe', root + '\\bin\\whaleport.mjs', 'win32')
+  assert.equal(shim, '@echo off\r\nrem whaleport-managed\r\n"C:\\DSH %%Test%% & (A)\\node.exe" "D:\\安装路径\\Whale Port\\bin\\whaleport.mjs" %*\r\n')
+})
+
+test('托管入口保留参数、标准输入、退出码，不依赖 PATH', (t) => {
+  const windows = process.platform === 'win32'
+  const home = mkdtempSync(join(tmpdir(), 'whale-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dir = join(home, windows ? '鲸鱼 Fish & %PATH%' : '鲸鱼 $HOME " & `pwd`')
+  mkdirSync(dir)
+  const entry = join(dir, 'whaleport.mjs')
+  const shim = join(home, windows ? 'whaleport.cmd' : 'whaleport')
+  writeFileSync(entry, `
+    import { readFileSync } from 'node:fs'
+    console.log(JSON.stringify({ args: process.argv.slice(2), input: readFileSync(0, 'utf8') }))
+    process.exitCode = 7
+  `)
+  writeFileSync(shim, renderShim(process.execPath, entry), { mode: 0o755 })
+  const input = '检查 "WhalePort" 输出 & %PATH% | < >\r\nsecond line '
+  const args = ['参数 空格', '--flag']
+  const result = spawnSync(windows ? process.env.ComSpec : shim,
+    windows ? ['/d','/s','/c','""' + shim + '" "参数 空格" --flag"'] : args, {
+      env: { ...process.env, PATH: '' }, windowsVerbatimArguments: windows, input, encoding: 'utf8',
+    })
+  assert.ifError(result.error)
+  assert.equal(result.status, 7, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), { args, input })
+})

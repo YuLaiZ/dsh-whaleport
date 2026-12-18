@@ -1,0 +1,124 @@
+const string = { type: 'string', minLength: 1 }
+const selected = { type: 'array', items: string, uniqueItems: true, minItems: 1 }
+const flag = { type: 'boolean' }
+const types = {
+  timeoutMs: { type: 'integer', minimum: 1, maximum: 1800000 },
+  interactionMode: { ...string, enum: ['whaleport', 'desktop'] },
+  decision: { ...string, enum: ['allow-once', 'reject', 'cancel'] },
+  approve: flag, cancel: { ...flag, enum: [true] }, handoffToDesktop: { ...flag, enum: [true] },
+  selected,
+  answers: { type: 'array', minItems: 1, items: {
+    type: 'object', additionalProperties: false, required: ['id'], properties: { id: string, selected, custom: string },
+  } },
+}
+const fields = {
+  interactionMode: 'Route new interactions to WhalePort (dispatch default) or the DSH interface (value: desktop).',
+  interactionId: 'WhalePort ID from pendingDetails. Use instead of callId.',
+  callId: 'Only for continued questions.',
+  decision: 'One-time tool approval decision.',
+  answers: 'One answer per question, with its id and selected labels or custom text.',
+  selected: 'Selected labels for a single question.',
+  custom: 'Free text for a single question.',
+  approve: 'Approve or decline a plan or permission question.',
+  feedback: 'Optional feedback when declining a plan.',
+  cancel: 'Cancel a blocking question.',
+  handoffToDesktop: 'Transfer this interaction to the DSH interface once.',
+  permission: 'Session permission preset from permissions. Never use custom.',
+  title: 'Explicit session title. Pins the title and disables automatic summaries. Limited to 80 UTF-8 bytes including the prefix.',
+  client: 'Short caller name for client-based title prefixes.',
+  cwd: 'Absolute path to a registered DSH workspace root.',
+  model: 'Exact provider/model route returned by models.',
+  effort: 'Reasoning effort ID supported by the selected model. Requires model.',
+  provider: 'Provider ID to filter the model catalog.',
+  prompt: 'Full task text, including line breaks and user constraints.',
+  sessionId: 'Top-level DSH session ID returned by dispatch.',
+  timeoutMs: 'Wait budget in milliseconds (default 30000). On timeout, wait again with the same session ID.',
+}
+const definitions = {
+  models: ['List DSH model routes and supported reasoning efforts.', [], ['provider']],
+  workspaces: ['List registered DSH workspaces and their root paths.', []],
+  permissions: ['List available permission presets and optionally inspect a session.', [], ['sessionId']],
+  dispatch: [
+    'Create a top-level session and submit a task asynchronously. Save the returned sessionId.',
+    ['cwd', 'model', 'prompt'],
+    ['effort', 'permission', 'title', 'client', 'interactionMode'],
+  ],
+  resume: [
+    'Send a new instruction to an idle session. Keeps its model by default. Use wait after a timeout.',
+    ['sessionId', 'prompt'],
+    ['model', 'effort', 'permission', 'title', 'client', 'interactionMode'],
+  ],
+  respond: [
+    'Respond to one pending interaction. Supply exactly one locator and one action.',
+    ['sessionId'],
+    ['interactionId', 'callId', 'decision', 'answers', 'selected', 'custom', 'approve', 'feedback', 'cancel', 'handoffToDesktop'],
+  ],
+  status: ['Inspect the session, subagents, workflows, and pending input.', ['sessionId']],
+  wait: [
+    'Wait for the turn, subagents, and workflows to settle. Inspect pendingDetails for response options.',
+    ['sessionId'],
+    ['timeoutMs'],
+  ],
+  result: ['Read the latest session status and final reply when available.', ['sessionId']],
+}
+export const tools = Object.entries(definitions).map(([name, [description, required, optional = []]]) => ({
+  name,
+  description,
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    required,
+    properties: Object.fromEntries(
+      [...required, ...optional].map((key) => [
+        key,
+        {
+          description: fields[key],
+          ...(types[key] ?? string),
+        },
+      ]),
+    ),
+  },
+}))
+function check(schema, value, key) {
+  const invalid = () => { throw Error('Invalid argument: ' + key) }
+  if (schema.enum && !schema.enum.includes(value)) invalid()
+  switch (schema.type) {
+    case 'object':
+      if (!value || typeof value !== 'object' || Array.isArray(value)) invalid()
+      for (const field of schema.required) if (!Object.hasOwn(value, field)) throw Error('Missing ' + field)
+      for (const [field, item] of Object.entries(value)) {
+        if (!Object.hasOwn(schema.properties, field)) throw Error('Invalid argument: ' + field)
+        check(schema.properties[field], item, field)
+      }
+      break
+    case 'array':
+      if (!Array.isArray(value) || value.length < (schema.minItems ?? 0)) invalid()
+      if (schema.uniqueItems && new Set(value).size !== value.length) invalid()
+      for (const item of value) check(schema.items, item, key)
+      break
+    case 'integer':
+      if (!Number.isInteger(value) || value < schema.minimum || value > schema.maximum) invalid()
+      break
+    case 'boolean':
+      if (typeof value !== 'boolean') invalid()
+      break
+    case 'string':
+      if (typeof value !== 'string' || !value.trim()) invalid()
+  }
+}
+export function validate(name, args) {
+  const schema = tools.find(t => t.name === name)?.inputSchema
+  if (!schema) throw Error('Unknown operation or invalid arguments.')
+  check(schema, args, name)
+  if (name !== 'respond') return
+  if (!!args.interactionId === !!args.callId) throw Error('Specify exactly one of interactionId and callId.')
+  const actions = [args.decision, args.answers, args.selected || args.custom, args.approve, args.cancel, args.handoffToDesktop]
+  if (actions.filter(value => value !== undefined).length !== 1)
+    throw Error('Specify exactly one response action.')
+  if (args.feedback && args.approve !== false) throw Error('Feedback requires approve: false.')
+  if (args.callId && (args.cancel || args.decision || args.handoffToDesktop))
+    throw Error('Cannot cancel, decide or hand off a continued question.')
+  const answers = args.answers ?? (args.selected || args.custom ? [args] : [])
+  if (new Set(answers.map(a => a.id)).size !== answers.length) throw Error('Duplicate answer id.')
+  if (answers.some(a => !a.selected?.length && !a.custom)) throw Error('Each answer requires selected labels or custom text.')
+}

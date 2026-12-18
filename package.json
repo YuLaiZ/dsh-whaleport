@@ -1,0 +1,91 @@
+{
+  "name": "@yulaiz/dsh-whaleport",
+  "version": "0.1.0",
+  "description": "大肥鱼码头开张了！让 Codex、Claude Code、OpenCode 等 AI 助手随时找大肥鱼干活，支持 CLI、MCP 和 HTTP API，附赠配套 Skill。 / WhalePort is open for business! Let AI assistants hand off tasks to local DSH anytime via CLI, MCP, or HTTP API, with companion Skills included.",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-cli",
+    "dsh-mcp",
+    "mcp",
+    "cli",
+    "whale-chan"
+  ],
+  "license": "MIT",
+  "author": "YuLaiZ (https://github.com/YuLaiZ)",
+  "homepage": "https://github.com/YuLaiZ/dsh-whaleport#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/YuLaiZ/dsh-whaleport.git"
+  },
+  "bugs": {
+    "url": "https://github.com/YuLaiZ/dsh-whaleport/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.png"
+  },
+  "files": [
+    "src",
+    "bin",
+    "skills",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.en.md",
+    "docs/*.md",
+    "docs/images/*.png",
+    "CHANGELOG.md",
+    "icon.png",
+    "assets/whaleport.webp",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.15.0",
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+  },
+  "peerDependencies": {
+    "react": "^18.3.1 || ^19.3.1"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node build.js",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "esbuild": "^0.27.0",
+    "jsdom": "^29.0.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zod": "^4.0.0"
+  },
+  "icon": "./icon.png"
+}

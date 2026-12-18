@@ -1,0 +1,6 @@
+.idea/
+node_modules/
+*.tgz
+src/mcp.cjs*
+dist/
+.DS_Store

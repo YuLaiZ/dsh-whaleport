@@ -1,0 +1,8 @@
+# GitHub 源码归档（git archive / codeload tarball）排除非运行时文件，不影响 git clone 与仓库浏览
+/test export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore
+/package-lock.json export-ignore
+/dist export-ignore
+/screenshots.json export-ignore

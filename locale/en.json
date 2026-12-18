@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "WhalePort",
+    "description": "WhalePort is open for business! Let Codex, Claude Code, OpenCode, and other AI assistants hand off tasks to your local DSH anytime. Supports CLI, MCP, and HTTP API, with companion Skills included.",
+    "detail": "README.en.md"
+  }
+}
