@@ -15,7 +15,7 @@ whaleport --version
 whaleport workspaces
 ```
 
-- **提示找不到命令时**：将 CLI 安装目录（macOS 为 `~/.local/bin`，Windows 为 `%USERPROFILE%\.local\bin`）加入系统 `PATH`，或直接使用设置页显示的完整路径。
+- **找不到 `whaleport` 时**，Windows 用户请先新开一个终端窗口。如果仍找不到命令，请检查用户 `PATH` 中是否有 `%USERPROFILE%\.local\bin`。macOS 用户请将 `~/.local/bin` 加入 `PATH`。两个平台都可以直接用设置页显示的完整路径运行命令。
 - **其他安装方式**：展开折叠区即可选择「手动安装」（复制安装命令自己执行）或「AI 代装」（发给助手帮你安装并测试连接）。完成后点击「刷新」即可更新状态。
 
 ## 选择实例
@@ -86,7 +86,7 @@ whaleport mcp [--profile NAME]
 `dispatch` 和 `resume` 均支持以下选项。
 
 - `--permission PRESET` 取自 `permissions` 的 `options[].value`，不能写入 `custom`。省略时由宿主管理。用 `whaleport permissions SESSION` 检查 `current.preset`。
-- `--title TEXT` 固定标题并关闭自动摘要，回执含 `title`、`titleTruncated`。标题前缀默认加 `[WPort]`，可多选，顺序固定为「WPort → 客户端 → 工具」。全选并传入 `--client Codex` 时显示 `[WPort][Codex][CLI]`。含前缀最多 80 个 UTF-8 字节。
+- `--title TEXT` 固定标题并关闭自动摘要，回执含 `title`、`titleTruncated`。标题前缀默认加 `[WPort]`，可多选，顺序固定为「WPort → 客户端 → 接入方式」。全选并传入 `--client Codex` 时显示 `[WPort][Codex][CLI]`。含前缀最多 80 个 UTF-8 字节。
 - 开启标题前缀并勾选「客户端」时，`dispatch` 和显式传入 `--title` 的 `resume` 必须提供客户端短名 `--client`。普通 `resume` 无需提供。
 - `--interaction-mode whaleport|desktop` 控制后续交互。新建默认 `whaleport`，续用时省略会保留当前内存中的路由。
 
@@ -126,8 +126,10 @@ JSON
 | MCP Skill | `~/.agents/skills/whaleport-mcp` | `%USERPROFILE%\.agents\skills\whaleport-mcp` |
 | HTTP API Skill | `~/.agents/skills/whaleport-http` | `%USERPROFILE%\.agents\skills\whaleport-http` |
 
-- **托管启动脚本**：CLI 安装后会写入带托管标记的启动脚本，直接调用 DSH 的 Node.js 运行 `bin/whaleport.mjs`。Desktop 使用内置 Node.js。找不到内置运行时时，Web 使用启动服务的 Node.js。各实例共享启动脚本与 Skill。加载时仅在现有启动脚本中的 Node.js 或入口路径失效时自动修复，有效入口会保留到显式重装。卸载仅移除带托管标记的文件，码头不会擅自修改你的 shell 配置或 `PATH`。
-- **Skill 链接方式**：macOS 使用软链接（symlink），Windows 使用目录联接（junction），均指向插件内的 Skill 目录。在设置页点击 Skill 的「复制安装命令」时，会直接生成对应平台的软链接或目录联接命令。
+- **托管启动脚本**由各实例共享，直接调用 Node.js 运行 `bin/whaleport.mjs`。Desktop 使用内置 Node.js。Web 找不到内置运行时时，会使用启动服务的 Node.js。Windows 路径含非 ASCII 字符时，脚本会临时切换到 UTF-8 代码页（65001），退出前恢复原代码页。
+- 插件加载时会**自动升级旧版托管脚本**，保留仍然有效的 Node.js 和 CLI 入口路径。任一路径失效时，插件会改用当前实例的路径。未安装 CLI 时不会自动安装，卸载时只删除带托管标记的脚本。
+- 在 **Windows** 上，安装命令会尝试将 `%USERPROFILE%\.local\bin` 加入用户 `PATH`，成功后在新终端中生效。卸载后，只有目录为空时才会移除这条路径。macOS 上的安装和卸载都不会修改 shell 配置或 `PATH`。
+- 各实例共享 **Skill 链接**。macOS 使用软链接（symlink），Windows 使用目录联接（junction），均指向插件内的 Skill 目录。在设置页点击 Skill 的「复制安装命令」时，会直接生成对应平台的软链接或目录联接命令。
 - **Windows PowerShell 引号注意事项**：PowerShell 调用 `.cmd` 脚本时可能会剥离参数里的双引号。简单短句可以直接用 `--prompt`；如果任务文本包含引号、换行或特殊符号，建议存为无 BOM 的 UTF-8 文件 `task.txt`，然后在工作区根目录通过 `cmd.exe` 重定向输入（`resume` 同样适用）：
 
 ```powershell

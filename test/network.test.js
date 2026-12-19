@@ -17,6 +17,7 @@ const home = mkdtempSync(join(tmpdir(), 'whale port-'))
 const windows = process.platform === 'win32'
 const homeVariable = windows ? 'USERPROFILE' : 'HOME'
 process.env[homeVariable] = home
+process.env.WHALEPORT_NO_PATH_SYNC = '1'
 const runtime = join(home, 'DSH 内置')
 const nodePath = join(runtime, 'dependencies', 'node', 'bin', windows ? 'node.exe' : 'node')
 mkdirSync(join(runtime, 'dependencies', 'node', 'bin'), { recursive: true })
@@ -218,15 +219,25 @@ test('Web 使用当前 Node，跨实例复用托管 CLI 和 Skill', async t => {
   assert.throws(() => install('cli', home), /runtime/)
   const { target } = install('cli', process.execPath)
   t.after(() => uninstall('cli'))
-  const other = join(home, 'web $test%', 'node_modules/@yulaiz/dsh-whaleport')
+  const other = join(home, '网页 web $test%', 'node_modules/@yulaiz/dsh-whaleport')
   mkdirSync(join(other, 'bin'), { recursive: true })
   writeFileSync(join(other, 'package.json'), JSON.stringify({ name: '@yulaiz/dsh-whaleport' }))
   const entry = join(other, 'bin/whaleport.mjs')
   writeFileSync(entry, '')
   const shim = renderShim(process.execPath, entry)
-  writeFileSync(target, shim)
+  assert.match(shim, /^(?:rem|#) whaleport-shim-version: 1$/m)
+  const legacy = windows
+    ? '@echo off\r\nrem whaleport-managed\r\n' + shim.match(/^".*" %\*$/m)[0] + '\r\n'
+    : shim.replace('# whaleport-shim-version: 1\n', '')
+  for (const old of [legacy, shim.replace('version: 1', 'version: 0'), shim]) {
+    writeFileSync(target, old)
+    refreshShim(nodePath)
+    assert.equal(readFileSync(target, 'utf8'), shim)
+  }
+  const newer = shim.replace('version: 1', 'version: 2')
+  writeFileSync(target, newer)
   refreshShim(nodePath)
-  assert.equal(readFileSync(target, 'utf8'), shim)
+  assert.equal(readFileSync(target, 'utf8'), newer)
   install('cli', nodePath)
   assert.equal(readFileSync(target, 'utf8'), renderShim(nodePath, executable))
   refreshShim(process.execPath)

@@ -15,7 +15,7 @@ whaleport --version
 whaleport workspaces
 ```
 
-- **If `whaleport` is not found**: Add the launcher directory (`~/.local/bin` on macOS, `%USERPROFILE%\.local\bin` on Windows) to your `PATH`, or call the full path shown in Settings.
+- **If `whaleport` is not found**, open a new terminal on Windows. If the command still fails, check that your user `PATH` includes `%USERPROFILE%\.local\bin`. On macOS, add `~/.local/bin` to `PATH`. On either platform, you can use the full path shown in Settings.
 - **Other installation methods**: Expand the collapsible section for **Manual install** (copy the command and run it yourself) or **AI install** (paste instructions to your assistant to install and verify). Click **Refresh** afterwards to update status.
 
 ## Choose an instance
@@ -86,7 +86,7 @@ whaleport mcp [--profile NAME]
 Both `dispatch` and `resume` accept these options.
 
 - `--permission PRESET` takes an `options[].value` from `permissions`. Omit it for host policy. You cannot set `custom`. Inspect `current.preset` with `whaleport permissions SESSION`.
-- `--title TEXT` pins the title and disables automatic summaries. Check `title` and `titleTruncated` on the receipt. The prefix defaults to `[WPort]`. Select multiple tags in the fixed order WPort → Client → Tool. With all three selected, `--client Codex` gives `[WPort][Codex][CLI]`. Allow 80 UTF-8 bytes including the prefix.
+- `--title TEXT` pins the title and disables automatic summaries. Check `title` and `titleTruncated` on the receipt. The prefix defaults to `[WPort]`. Select multiple tags in the fixed order WPort → Client → Method. With all three selected, `--client Codex` gives `[WPort][Codex][CLI]`. Allow 80 UTF-8 bytes including the prefix.
 - When the Client prefix is enabled, `dispatch` and `resume` with an explicit `--title` require a short `--client` name. You can omit it on `resume` without a title.
 - `--interaction-mode whaleport|desktop` routes future interactions. New sessions default to `whaleport`. Omit on resume to keep the current in-memory route.
 
@@ -126,8 +126,10 @@ Settings abbreviates your home directory as `~` on macOS and `%USERPROFILE%` on 
 | MCP Skill | `~/.agents/skills/whaleport-mcp` | `%USERPROFILE%\.agents\skills\whaleport-mcp` |
 | HTTP API Skill | `~/.agents/skills/whaleport-http` | `%USERPROFILE%\.agents\skills\whaleport-http` |
 
-- **Managed launcher**: Installing the CLI writes a managed launcher script that runs `bin/whaleport.mjs` using DSH's Node.js runtime. Desktop uses its bundled Node.js. When that runtime is unavailable, Web uses the Node.js executable running the server. Reloading repairs the launcher only when its recorded Node.js or entry path is missing; valid installations are kept until you explicitly reinstall. All profiles share the launcher and Skills. WhalePort never modifies your shell config or `PATH`.
-- **Skill links**: Uses symlinks on macOS and directory junctions on Windows, pointing directly to the Skill folders inside the plugin. Clicking **Copy install command** on a Skill row in Settings generates that platform's native symlink or junction command directly.
+- All profiles share a **managed launcher** that runs `bin/whaleport.mjs` with Node.js. Desktop uses its bundled runtime. Web falls back to the Node.js executable running the server when the bundled runtime is unavailable. For non-ASCII paths on Windows, the launcher switches to code page 65001 and restores the original code page before exiting.
+- When WhalePort loads, it **upgrades older managed launchers** and keeps valid Node.js and CLI paths. If either path is missing, it uses the current profile’s paths. Loading the plugin does not install a missing CLI. Uninstalling the CLI removes only marked launchers.
+- On **Windows**, the installer tries to add `%USERPROFILE%\.local\bin` to your user `PATH` for new terminals. Uninstalling removes that entry only if the directory is empty. On macOS, installation and removal leave your shell configuration and `PATH` unchanged.
+- All profiles share **Skill links**. WhalePort uses symlinks on macOS and directory junctions on Windows, pointing directly to the Skill folders inside the plugin. Clicking **Copy install command** on a Skill row in Settings generates that platform's native symlink or junction command directly.
 - **Windows PowerShell quoting**: PowerShell can strip embedded quotes when passing arguments to a `.cmd` file. Use `--prompt` for simple text only; to preserve quotes, newlines, or special characters, save the prompt as UTF-8 without a BOM in `task.txt` and redirect via `cmd.exe` from the registered workspace root (works for `resume` too):
 
 ```powershell

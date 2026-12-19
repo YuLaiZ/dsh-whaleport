@@ -37,7 +37,7 @@ MCP Streamable HTTP → POST /mcp ────┘
 DSH Settings → /api/whaleport/settings → service / links
 ```
 
-- `src/client.js` loads the settings UI in the host. `src/index.js` registers the host settings route and manages loopback, authentication and ports. `src/local.js` handles connection paths, managed CLI launchers, and Skill directory links.
+- `src/client.js` loads the settings UI in the host. `src/index.js` registers the host settings route and manages loopback, authentication and ports. `src/local.js` handles connection paths, managed CLI launchers, and Skill directory links. Both launchers share `SHIM_VERSION`. Increment it only when installed scripts need an update. WhalePort treats unversioned managed scripts as version 0 and upgrades only older scripts when their paths are valid.
 - `bin/whaleport.mjs` parses CLI arguments and launches stdio on demand. `src/tools.js` defines validation and tool descriptions shared by both MCP transports and the API.
 - `src/core.js` integrates workspaces, models, sessions, subagents and workflows. It selects and checks the target session's model with `agent.model.select/current`. Calling `sessionController.selectModel` would update the default for manually created sessions.
 

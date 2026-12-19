@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join, dirname, resolve, isAbsolute, sep, win32, posix } from 'node:path'
 import { readFileSync, readdirSync, mkdirSync, lstatSync, chmodSync, writeFileSync, symlinkSync, realpathSync, statSync, unlinkSync } from 'node:fs'
@@ -120,13 +121,112 @@ export function runtimeNode(env = process.env, versions = process.versions, exec
   return null
 }
 
+const SHIM_VERSION = 1
+
 export function renderShim(node, entry, platform = process.platform) {
+  const version = 'whaleport-shim-version: ' + SHIM_VERSION
   if (platform === 'win32') {
+    const header = ['@echo off', 'rem whaleport-managed', 'rem ' + version]
     const quote = path => '"' + path.replaceAll('%', '%%') + '"'
-    return '@echo off\r\nrem whaleport-managed\r\n' + quote(node) + ' ' + quote(entry) + ' %*\r\n'
+    const cmd = quote(node) + ' ' + quote(entry) + ' %*'
+    if (!/[^\x00-\x7f]/.test(node) && !/[^\x00-\x7f]/.test(entry))
+      return [...header, cmd, ''].join('\r\n')
+    return [
+      ...header,
+      'setlocal',
+      'set "_wp_chcp=chcp.com"',
+      'if defined SystemRoot set "_wp_chcp=%SystemRoot%\\System32\\chcp.com"',
+      'for /f "tokens=2 delims=:" %%a in (\'"%_wp_chcp%" ^<nul 2^>nul\') do for /f "tokens=1 delims=. " %%b in ("%%a") do set "_wp_cp=%%b"',
+      'if not "%_wp_cp%"=="65001" "%_wp_chcp%" 65001 <nul >nul 2>nul',
+      cmd,
+      'set "_wp_ec=%errorlevel%"',
+      'if defined _wp_cp if not "%_wp_cp%"=="65001" "%_wp_chcp%" %_wp_cp% <nul >nul 2>nul',
+      'endlocal & exit /b %_wp_ec%',
+      '',
+    ].join('\r\n')
   }
   const quote = path => '"' + path.replace(/["$`\\]/g, '\\$&') + '"'
-  return '#!/bin/sh\n# whaleport-managed\nexec ' + quote(node) + ' ' + quote(entry) + ' "$@"\n'
+  return '#!/bin/sh\n# whaleport-managed\n# ' + version + '\nexec ' + quote(node) + ' ' + quote(entry) + ' "$@"\n'
+}
+
+function normalizeWindowsPathEntry(value, userProfile = '') {
+  let item = String(value ?? '').trim()
+  if (item.length >= 2 && item.startsWith('"') && item.endsWith('"')) item = item.slice(1, -1).trim()
+  if (userProfile) item = item.replace(/%userprofile%/gi, userProfile)
+  item = item.replaceAll('/', '\\')
+  if (item.length > 3 && !/^[a-zA-Z]:\\$/.test(item)) item = item.replace(/\\+$/, '')
+  return item.toLowerCase()
+}
+
+export function editWindowsUserPath(raw, entry, action, userProfile = '') {
+  const source = typeof raw === 'string' ? raw : ''
+  const target = normalizeWindowsPathEntry(entry, userProfile)
+  const items = source.split(';').map(item => item.trim()).filter(Boolean)
+  if (action === 'add') {
+    if (!target || items.some(item => normalizeWindowsPathEntry(item, userProfile) === target))
+      return { changed: false, value: source }
+    return { changed: true, value: [...items, entry].join(';') }
+  }
+  if (action === 'remove') {
+    const remaining = items.filter(item => normalizeWindowsPathEntry(item, userProfile) !== target)
+    if (remaining.length === items.length) return { changed: false, value: source }
+    return { changed: true, value: remaining.join(';') }
+  }
+  throw Error('Unknown PATH action.')
+}
+
+function windowsPowerShell() {
+  const full = win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  return isFile(full) ? full : 'powershell.exe'
+}
+
+function runPowerShell(script, env) {
+  const result = spawnSync(
+    windowsPowerShell(),
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+    { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 10000, windowsHide: true },
+  )
+  if (result.error) throw result.error
+  if (result.status !== 0) throw Error((result.stderr || result.stdout || 'PowerShell exited with status ' + result.status).trim())
+  return result.stdout
+}
+
+function syncWindowsUserPath(action, target) {
+  if (!windows || process.env.WHALEPORT_NO_PATH_SYNC === '1') return { changed: false }
+  const dir = win32.dirname(target)
+  const defaultDir = win32.join(home, '.local', 'bin')
+  const entry = normalizeWindowsPathEntry(dir, home) === normalizeWindowsPathEntry(defaultDir, home)
+    ? '%USERPROFILE%\\.local\\bin'
+    : dir
+  if (action === 'remove') {
+    let entries
+    try {
+      entries = readdirSync(dir)
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e
+      entries = []
+    }
+    if (entries.length > 0) return { changed: false, kept: true }
+  }
+  const readScript = [
+    '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+    '$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $false)',
+    'if ($key) { try { $val = $key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } finally { $key.Close() } } else { $val = "" }',
+    '[Console]::Write([string]$val)',
+  ].join('; ')
+  const raw = runPowerShell(readScript)
+  const updated = editWindowsUserPath(raw, entry, action, home)
+  if (!updated.changed) return { changed: false }
+  const writeScript = [
+    '$ErrorActionPreference = "Stop"',
+    '$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")',
+    'try { $key.SetValue("Path", [string]$env:WHALEPORT_NEW_PATH, [Microsoft.Win32.RegistryValueKind]::ExpandString) } finally { $key.Close() }',
+    'Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public static class WpEnv { [DllImport(""user32.dll"", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result); }"',
+    '$res = [UIntPtr]::Zero',
+    '[void][WpEnv]::SendMessageTimeoutW([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$res)',
+  ].join('; ')
+  runPowerShell(writeScript, { WHALEPORT_NEW_PATH: updated.value })
+  return { changed: true }
 }
 
 function linkState(id, source, target) {
@@ -177,21 +277,41 @@ export function refreshShim(node) {
   if (!match) return writeShim(cli, node)
   const decode = value => windows ? value.replaceAll('%%', '%') : value.replace(/\\(.)/g, '$1')
   const [currentNode, entry] = [decode(match[1]), decode(match[2])]
-  if (isFile(currentNode) && isFile(entry)) return
-  writeShim(cli, node)
+  if (!isFile(currentNode) || !isFile(entry)) return writeShim(cli, node)
+  const version = Number(/^(?:rem|#) whaleport-shim-version: (\d+)$/m.exec(text)?.[1] ?? 0)
+  if (version < SHIM_VERSION) writeShim({ ...cli, source: entry }, currentNode)
 }
 export function install(id, node = runtimeNode()) {
   const link = checkedLink(id)
-  if (id === 'cli') writeShim(link, node)
-  else if (link.state === 'missing') {
+  let pathWarning
+  if (id === 'cli') {
+    writeShim(link, node)
+    try {
+      syncWindowsUserPath('add', link.target)
+    } catch (e) {
+      pathWarning = 'Failed to update user PATH: ' + e.message
+    }
+  } else if (link.state === 'missing') {
     statSync(link.source)
     mkdirSync(dirname(link.target), { recursive: true })
     symlinkSync(link.source, link.target, windows ? 'junction' : 'dir')
   }
-  return links().find((l) => l.id === id)
+  const result = links().find((l) => l.id === id)
+  return pathWarning ? { ...result, pathWarning } : result
 }
 
 export function uninstall(id) {
   const link = checkedLink(id)
-  if (link.state === 'linked') unlinkSync(link.target)
+  let pathWarning
+  if (link.state === 'linked') {
+    unlinkSync(link.target)
+    if (id === 'cli') {
+      try {
+        syncWindowsUserPath('remove', link.target)
+      } catch (e) {
+        pathWarning = 'Failed to update user PATH: ' + e.message
+      }
+    }
+  }
+  return pathWarning ? { pathWarning } : undefined
 }

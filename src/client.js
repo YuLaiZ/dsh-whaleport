@@ -24,6 +24,9 @@ window.__ModuleLoader__.load({
       const prefix = 'The target already exists or cannot be checked. Inspect '
       if (message.startsWith(prefix))
         return '目标已存在或无法检查，请手动确认 ' + message.slice(prefix.length) + '。'
+      const pathPrefix = 'Failed to update user PATH: '
+      if (message.startsWith(pathPrefix))
+        return '已更新命令文件，但更新用户 PATH 失败：' + message.slice(pathPrefix.length)
       return errors.get(message) ?? message
     }
     const css = `
@@ -136,10 +139,12 @@ window.__ModuleLoader__.load({
         `验证连接时请运行 whaleport workspaces --profile ${profile}。`,
         `Verify the connection with whaleport workspaces --profile ${profile}.`,
       )
-      return [start, command, check, tr(
-        '若安装目录不在 PATH 中，提示我即可，不要修改我的 shell 配置或系统环境变量。',
-        'If the install directory is not on PATH, let me know instead of modifying my shell configuration or system environment variables.',
-      )].filter(Boolean).join('\n\n')
+      const pathHint = windows
+        ? tr(`安装命令会自动配置用户 PATH。若当前终端找不到 whaleport，请用完整路径「${target}」验证连接，并提醒我新开终端。无需另行修改 PATH。`,
+            `The installer updates the user PATH. If this terminal can’t find whaleport, verify the connection using the full path "${target}" and ask me to open a new terminal. No further PATH changes are needed.`)
+        : tr('若安装目录不在 PATH 中，提示我即可，不要修改我的 shell 配置或系统环境变量。',
+            'If the install directory is not on PATH, let me know instead of modifying my shell configuration or system environment variables.')
+      return [start, command, check, pathHint].filter(Boolean).join('\n\n')
     }
 
     function mcpAccess(url, http, stdio, tr) {
@@ -222,8 +227,11 @@ window.__ModuleLoader__.load({
             }
             await copy(configuration(httpServer(status.url, token)), '配置', 'Configuration', area)
           }
-          if (action === 'uninstall' && status.links.some(link => link.id === fields.id && link.state === 'missing'))
-            setFeedback({ area, success: true, text: '卸载成功', en: 'Uninstalled' })
+          if (action === 'uninstall' && status.links.some(link => link.id === fields.id && link.state === 'missing')) {
+            if (status.pathWarning)
+              setFeedback({ area, error: true, text: chineseError(status.pathWarning), en: status.pathWarning })
+            else setFeedback({ area, success: true, text: '卸载成功', en: 'Uninstalled' })
+          }
           if (action === 'token') await copy(token, '令牌', 'Token', area)
           if (action === 'rotate')
             setFeedback({
@@ -234,7 +242,9 @@ window.__ModuleLoader__.load({
             action === 'install' &&
             status.links.some((link) => link.id === fields.id && link.state === 'linked')
           ) {
-            setFeedback({ area, success: true, text: '安装成功', en: 'Installed' })
+            if (status.pathWarning)
+              setFeedback({ area, error: true, text: chineseError(status.pathWarning), en: status.pathWarning })
+            else setFeedback({ area, success: true, text: '安装成功', en: 'Installed' })
           }
         } catch (error) {
           if (action === 'start' && error.code === 'EADDRINUSE') {
@@ -297,7 +307,7 @@ window.__ModuleLoader__.load({
       const prefixOptions = [
         ['whaleport', 'WPort', '[WPort]'],
         ['client', tr('客户端', 'Client'), '[Codex]'],
-        ['tool', tr('工具', 'Tool'), '[CLI]'],
+        ['tool', tr('接入方式', 'Method'), '[CLI]'],
       ]
       const preview = prefixOptions.filter(([id]) => titlePrefixParts.includes(id)).map(([, , tag]) => tag).join('')
       const changePrefix = (enabled, parts = titlePrefixParts) =>
@@ -386,16 +396,25 @@ window.__ModuleLoader__.load({
                 'Standard path for most terminal setups. Status here only checks this location.')
             : tr('适用于大部分 AI 客户端的通用 Skill 目录；此处仅检测该位置的安装状态。',
                 'Shared Skills directory used by most AI clients. Status here only checks this location.')),
-          isCli && installed && note(tr('若终端提示找不到 whaleport，请确认上述目录已加入 PATH。',
-            'If whaleport is not found in your terminal, make sure this directory is on PATH.')),
+          isCli && installed && note(windows
+            ? tr('如找不到 whaleport，请新开一个终端窗口。若仍找不到，请检查用户 PATH 中是否包含上述目录。',
+                'Can’t find whaleport? Open a new terminal. If that doesn’t help, check that the folder above is on your user PATH.')
+            : tr('如终端提示找不到 whaleport，请将 ~/.local/bin 加入 PATH。',
+                'If whaleport isn’t found in your terminal, add ~/.local/bin to PATH.')),
           isCli && !nodePath && warning(runtimeUnavailable),
           conflict && warning(tr('请检查上面的路径，然后点击「刷新」。', 'Check the path above, then click “Refresh”.')),
           confirm === id && note(installed
             ? (isCli
-                ? tr('将移除共享的 whaleport 命令，其他 DSH 实例也将无法通过该命令调用。', 'This will remove the shared whaleport command. Other DSH instances will also lose access to it.')
+                ? (windows
+                    ? tr('将移除共享的 whaleport 命令，其他 DSH 实例也会受影响。若所在目录已空，会同时从用户 PATH 移除。',
+                        'Removes the shared whaleport command for all DSH instances. If its folder becomes empty, it will also be removed from your user PATH.')
+                    : tr('将移除共享的 whaleport 命令，其他 DSH 实例也将无法通过该命令调用。', 'This will remove the shared whaleport command. Other DSH instances will also lose access to it.'))
                 : tr('将移除共享的 Skill 链接，使用该目录的其他助手也会受到影响。插件本身不受影响。', 'This will remove the shared Skill link. Other assistants using this directory will also be affected. The plugin itself is unaffected.'))
             : (isCli
-                ? tr('将写入上面的命令文件。', 'This will write the command launcher above.')
+                ? (windows
+                    ? tr('将写入命令文件，并自动把所在目录加入用户 PATH（新开终端生效）。',
+                        'Writes the launcher file and adds its folder to your user PATH (takes effect in new terminals).')
+                    : tr('将写入上面的命令文件。', 'This will write the command launcher above.'))
                 : tr('将在上述位置创建 Skill 链接。', 'This will create the Skill link above.'))),
           details(detailsTitle,
             !conflict && (!installed || isCli) && h('div', { className: 'wp-install-option' },
@@ -614,8 +633,8 @@ window.__ModuleLoader__.load({
               'aria-pressed': titlePrefixParts.includes(id),
             }))),
           titlePrefixEnabled && note(tr(
-            `前缀顺序固定为「WPort → 客户端 → 工具」。当前示例：${preview} 任务。勾选「客户端」时，新建会话或修改标题须提供客户端短名。`,
-            `Order: WPort → Client → Tool. Preview: ${preview} Task. When Client is selected, new sessions and explicit title updates require a short client name.`)),
+            `前缀顺序固定为「WPort → 客户端 → 接入方式」。当前示例：${preview} 任务。勾选「客户端」时，新建会话或修改标题须提供客户端短名。`,
+            `Order: WPort → Client → Method. Preview: ${preview} Task. When Client is selected, new sessions and explicit title updates require a short client name.`)),
           feedback?.area === 'titlePrefix' && message,
         ),
         h('section', null,

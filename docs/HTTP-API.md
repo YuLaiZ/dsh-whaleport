@@ -88,7 +88,7 @@ print(call("models"))
 - `permissions` 返回 `available`、`defaultPreset`、`options`。带顶层 `sessionId` 时还可读 `current.sessionId`、`current.preset`，已知非自定义预设另有 `sandbox`、`approval`。服务不可用时返回 `{"available":false,"defaultPreset":null,"options":[]}`。
 - `permission` 使用 `options[].value`，不能设置 `custom`。省略时不改宿主权限。只读评审显式传 `read-only`。权限、改名或投递失败后，先核实会话状态再重试，已应用的权限或标题可能保留。
 - `title` 固定标题并关闭自动摘要，显式设置后回执含 `title` 和 `titleTruncated`（宿主返回值与请求的带前缀标题不同）。含前缀最多 80 个 UTF-8 字节。新建时省略标题且前缀开启，自动标题生成后尝试补前缀，用户改名会取消补写。
-- 标题前缀支持多选，顺序固定为「WPort → 客户端 → 工具」。本地配置 `titlePrefixEnabled` 默认开启，`titlePrefixParts` 默认为 `["whaleport"]`。数组至少选一项，按 `whaleport`、`client`、`tool` 去重排序。旧版 `titlePrefixMode` 按单项读取。
+- 标题前缀支持多选，顺序固定为「WPort → 客户端 → 接入方式」。本地配置 `titlePrefixEnabled` 默认开启，`titlePrefixParts` 默认为 `["whaleport"]`。数组至少选一项，按 `whaleport`、`client`、`tool` 去重排序。旧版 `titlePrefixMode` 按单项读取。
 - 开启标题前缀并勾选「客户端」时，`dispatch` 和显式传入 `title` 的 `resume` 必须提供客户端短名 `client`。普通 `resume` 无需提供。短名去掉方括号后最多保留 16 个 UTF-8 字节。必填时，缺失或清洗后为空会返回 HTTP 400，不创建会话也不发送消息。全选示例为 `[WPort][Codex][HTTP]`。`/v1` 识别 `X-WhalePort-Source` 的 `cli` 和 `mcp`，其他按 HTTP 标记。标签仅供识别来源。
 - `interactionMode` 可选 `whaleport`（新建默认，接管主会话及子代理的新审批和提问）或 `desktop`。续用时省略保留内存中的路由，插件重载后需重新确认。回执和快照在可用时带 `permission` 和 `interactionMode`。
 

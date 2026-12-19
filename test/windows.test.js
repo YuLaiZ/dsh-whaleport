@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resolveComponentPaths, renderShim } from '../src/local.js'
+import { resolveComponentPaths, renderShim, editWindowsUserPath } from '../src/local.js'
 
 test('Windows 使用托管 cmd，源为 ESM，三个 Skill 仍安装到用户共享目录', () => {
   const root = String.raw`D:\安装路径\Whale Port`
@@ -15,8 +15,38 @@ test('Windows 使用托管 cmd，源为 ESM，三个 Skill 仍安装到用户共
     'whaleport-http': [root + String.raw`\skills\whaleport-http`, home + String.raw`\.agents\skills\whaleport-http`],
     'whaleport-mcp': [root + String.raw`\skills\whaleport-mcp`, home + String.raw`\.agents\skills\whaleport-mcp`],
   })
-  const shim = renderShim('C:\\DSH %Test% & (A)\\node.exe', root + '\\bin\\whaleport.mjs', 'win32')
-  assert.equal(shim, '@echo off\r\nrem whaleport-managed\r\n"C:\\DSH %%Test%% & (A)\\node.exe" "D:\\安装路径\\Whale Port\\bin\\whaleport.mjs" %*\r\n')
+  const ascii = renderShim('C:\\DSH %Test% & (A)\\node.exe', String.raw`D:\Whale Port\bin\whaleport.mjs`, 'win32')
+  assert.equal(ascii, '@echo off\r\nrem whaleport-managed\r\nrem whaleport-shim-version: 1\r\n"C:\\DSH %%Test%% & (A)\\node.exe" "D:\\Whale Port\\bin\\whaleport.mjs" %*\r\n')
+  const unicode = renderShim('C:\\DSH %Test% & (A)\\node.exe', root + '\\bin\\whaleport.mjs', 'win32')
+  assert.match(unicode, /^@echo off\r\nrem whaleport-managed\r\nrem whaleport-shim-version: 1\r\n/)
+  assert.match(unicode, /chcp\.com/)
+  assert.match(unicode, /65001/)
+  assert.match(unicode, /\^<nul/)
+  assert.match(unicode, /<nul >nul 2>nul/)
+  assert.match(unicode, /^"C:\\DSH %%Test%% & \(A\)\\node\.exe" "D:\\安装路径\\Whale Port\\bin\\whaleport\.mjs" %\*$/m)
+  assert.match(unicode, /endlocal & exit \/b %_wp_ec%/)
+})
+
+test('editWindowsUserPath 处理去重、变量保留与移除', () => {
+  const user = String.raw`C:\Users\TestUser`
+  const entry = String.raw`%USERPROFILE%\.local\bin`
+  assert.deepEqual(editWindowsUserPath('', entry, 'add', user), { changed: true, value: entry })
+  assert.deepEqual(
+    editWindowsUserPath(String.raw`%SystemRoot%\bin;C:\Tools`, entry, 'add', user),
+    { changed: true, value: String.raw`%SystemRoot%\bin;C:\Tools;%USERPROFILE%\.local\bin` },
+  )
+  assert.deepEqual(
+    editWindowsUserPath(String.raw`C:\Tools;"c:/users/testuser/.local/bin/"`, entry, 'add', user),
+    { changed: false, value: String.raw`C:\Tools;"c:/users/testuser/.local/bin/"` },
+  )
+  assert.deepEqual(
+    editWindowsUserPath('%USERPROFILE%\\.local\\bin;C:\\Tools;c:\\Users\\TestUser\\.local\\bin\\', entry, 'remove', user),
+    { changed: true, value: String.raw`C:\Tools` },
+  )
+  assert.deepEqual(
+    editWindowsUserPath(String.raw`C:\Tools;%SystemRoot%\bin`, entry, 'remove', user),
+    { changed: false, value: String.raw`C:\Tools;%SystemRoot%\bin` },
+  )
 })
 
 test('托管入口保留参数、标准输入、退出码，不依赖 PATH', (t) => {
@@ -35,11 +65,30 @@ test('托管入口保留参数、标准输入、退出码，不依赖 PATH', (t)
   writeFileSync(shim, renderShim(process.execPath, entry), { mode: 0o755 })
   const input = '检查 "WhalePort" 输出 & %PATH% | < >\r\nsecond line '
   const args = ['参数 空格', '--flag']
+  const cmdLine = windows ? '""' + shim + '" "参数 空格" --flag"' : ''
   const result = spawnSync(windows ? process.env.ComSpec : shim,
-    windows ? ['/d','/s','/c','""' + shim + '" "参数 空格" --flag"'] : args, {
+    windows ? ['/d', '/s', '/c', cmdLine] : args, {
       env: { ...process.env, PATH: '' }, windowsVerbatimArguments: windows, input, encoding: 'utf8',
     })
   assert.ifError(result.error)
   assert.equal(result.status, 7, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), { args, input })
+  if (windows) {
+    const cp936 = spawnSync(process.env.ComSpec, ['/d', '/s', '/c', '"chcp 936 <nul >nul && "' + shim + '" "参数 空格" --flag"'], {
+      env: { ...process.env, PATH: '' }, windowsVerbatimArguments: true, input, encoding: 'utf8',
+    })
+    assert.ifError(cp936.error)
+    assert.equal(cp936.status, 7, cp936.stderr)
+    assert.deepEqual(JSON.parse(cp936.stdout), { args, input })
+    const inFile = join(home, 'stdin.txt')
+    writeFileSync(inFile, input, 'utf8')
+    const redir = spawnSync(
+      process.env.ComSpec,
+      ['/d', '/s', '/c', '"chcp 936 <nul >nul && call "' + shim + '" "参数 空格" --flag < "' + inFile + '""'],
+      { env: { ...process.env, PATH: '' }, windowsVerbatimArguments: true, encoding: 'utf8' },
+    )
+    assert.ifError(redir.error)
+    assert.equal(redir.status, 7, redir.stderr)
+    assert.deepEqual(JSON.parse(redir.stdout), { args, input })
+  }
 })

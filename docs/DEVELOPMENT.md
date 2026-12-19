@@ -37,7 +37,7 @@ MCP Streamable HTTP → POST /mcp ────┘
 DSH Settings → /api/whaleport/settings → service / links
 ```
 
-- `src/client.js` 在宿主中加载设置页。`src/index.js` 注册宿主设置路由，管理回环监听、认证和端口。`src/local.js` 处理连接文件路径、托管启动脚本和 Skill 目录链接。
+- `src/client.js` 在宿主中加载设置页。`src/index.js` 注册宿主设置路由，管理回环监听、认证和端口。`src/local.js` 处理连接文件路径、托管启动脚本和 Skill 目录链接。macOS 和 Windows 启动脚本共用 `SHIM_VERSION`。只有已安装的脚本需要更新时才递增这个数字。插件加载时将无版本标记的托管脚本视为版本 0，路径有效时只升级旧版本。
 - `bin/whaleport.mjs` 解析 CLI 参数，按需启动 stdio。`src/tools.js` 定义共享参数校验和工具描述。两种 MCP 传输使用同一组工具。
 - `src/core.js` 对接工作区、模型、会话、子代理和 Workflow。通过目标会话的 `agent.model.select/current` 设置并核对模型，避免调用会写入手动新建默认值的 `sessionController.selectModel`。
 

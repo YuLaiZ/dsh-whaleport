@@ -1,6 +1,6 @@
 {
   "name": "@yulaiz/dsh-whaleport",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "大肥鱼码头开张了！让 Codex、Claude Code、OpenCode 等 AI 助手随时找大肥鱼干活，支持 CLI、MCP 和 HTTP API，附赠配套 Skill。 / WhalePort is open for business! Let AI assistants hand off tasks to local DSH anytime via CLI, MCP, or HTTP API, with companion Skills included.",
   "keywords": [
     "deepseek-harness",

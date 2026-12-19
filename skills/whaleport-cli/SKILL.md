@@ -37,7 +37,7 @@ For tool approvals verify `toolName` and `toolArgumentsPreview` against the actu
 
 ## Quick start
 
-Use this skill where shell commands, the local connection file, and loopback requests are available. If the installed command is missing from PATH, use the destination shown in Settings. On macOS use `~/.local/bin/whaleport`. On Windows PowerShell use `& "$env:USERPROFILE\.local\bin\whaleport.cmd"`. The launcher uses the Node.js runtime used by DSH.
+Use this skill where shell commands, the local connection file, and loopback requests are available. On Windows, installing the CLI adds `%USERPROFILE%\.local\bin` to the user `PATH` for new terminals. If the installed command is missing from PATH (for example in an existing terminal), open a new terminal or use the destination shown in Settings. On macOS use `~/.local/bin/whaleport`. On Windows PowerShell use `& "$env:USERPROFILE\.local\bin\whaleport.cmd"`. The launcher uses the Node.js runtime used by DSH.
 
 ```sh
 whaleport workspaces

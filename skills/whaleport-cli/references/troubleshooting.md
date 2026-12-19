@@ -3,7 +3,7 @@
 ## CLI setup
 
 - **Multiple WhalePort instances.** Use a listed profile. Pass `--profile <name>` before or after the command. If the target is unclear, ask. Never retry against a different profile.
-- **Command missing.** Check the CLI destination in WhalePort settings and try that path with `--version`. To use the short command name, check that the launcher directory is on PATH. If the launcher is missing, use the install action or copy the command from the CLI row. If DSH was moved, open it with WhalePort enabled so the plugin can refresh the installed launcher.
+- **Command missing.** Check the CLI destination in WhalePort settings and try that path with `--version`. On Windows, installing adds `%USERPROFILE%\.local\bin` to the user `PATH`, which takes effect in new terminals. To use the short command name, open a new terminal (Windows) or check that the launcher directory is on PATH (macOS). If the launcher is missing, use the install action or copy the command from the CLI row. If DSH was moved, open it with WhalePort enabled so the plugin can refresh the installed launcher.
 - **Installation conflict.** Inspect the existing target. Do not replace a file, directory, or unrelated link. Use a client-specific skill directory only when the shared skill is undiscoverable. Link the original skill directory including its references.
 - **Connection file missing or service inactive.** Check that DSH and WhalePort are running. Verify the actual listening address in settings. Run `whaleport workspaces` to test connectivity. Let the CLI handle credentials locally.
 - **No prompt received.** Supply `--prompt` or pipe a non-empty task. Avoid shell interpolation in multiline messages.

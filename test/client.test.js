@@ -44,7 +44,7 @@ const nodePath = "/DSH Runtime/Fish's & Node/bin/node"
 const quoted = "'/DSH Runtime/Fish'\\''s & Node/bin/node' '/DSH Plugin/Fish'\\''s/bin/whaleport.mjs'"
 const secret = 'test-only-secret'
 const page = () => document.body.textContent
-const prefixHelp = 'Order: WPort → Client → Tool. Preview: [WPort] Task. When Client is selected, new sessions and explicit title updates require a short client name.'
+const prefixHelp = 'Order: WPort → Client → Method. Preview: [WPort] Task. When Client is selected, new sessions and explicit title updates require a short client name.'
 function assertEnglishPage() {
   const card = document.querySelector('button[role=switch]').closest('section')
   assert.equal(card.querySelector('.wp-note').textContent, prefixHelp)
@@ -558,6 +558,29 @@ test('Windows 根据 CLI 目标识别平台，分别转义 PowerShell 的两个�
   Object.assign(state.links[0], { source, target: String.raw`C:\用户\.local\bin\whaleport.cmd` })
   await click('刷新')
   assert.equal(document.querySelector('[data-component="cli"] code').textContent, String.raw`%USERPROFILE%\.local\bin\whaleport.cmd`)
+  scope = '[data-component="cli"]'
+  await click('复制给 AI')
+  assert.match(copied(), /用户 PATH.*完整路径.*新开.*终端/)
+  assert.ok(copied().includes(state.links[0].target))
+  await click('安装')
+  assert.match(document.querySelector(scope).textContent, /自动把所在目录加入用户 PATH（新开终端生效）/)
+  await click('取消')
+  await language('en')
+  await click('Install')
+  assert.match(document.querySelector(scope).textContent, /adds its folder to your user PATH \(takes effect in new terminals\)/)
+  await click('Confirm install')
+  await click('Copy instructions for AI')
+  assert.match(copied(), /user PATH.*full path.*new terminal/)
+  assert.ok(copied().includes(state.links[0].target))
+  assert.match(document.querySelector(scope).textContent, /Open a new terminal.*check.*user PATH/)
+  await click('Uninstall')
+  assert.match(document.querySelector(scope).textContent, /If its folder becomes empty, it will also be removed from your user PATH/)
+  await click('Cancel')
+  await language('zh')
+  assert.match(document.querySelector(scope).textContent, /新开.*终端.*检查.*用户 PATH/)
+  await click('卸载')
+  assert.match(document.querySelector(scope).textContent, /若所在目录已空，会同时从用户 PATH 移除/)
+  await click('取消')
   const launcher = String.raw`& 'D:\应用 & Fish''s 小鲸’’s\node.exe' 'C:\用户\Fish''s & 小鲸’’s 港口\bin\whaleport.mjs'`
   for (const { id, source: skillSource, target } of state.links) {
     await componentTab(id)
@@ -809,7 +832,7 @@ test('连接配置损坏未重建时，两处复制令牌按钮和标题前缀�
     error: 'Cannot read the connection settings. Start the service to rebuild them, then update client tokens.',
   })
   scope = 'main'
-  for (const label of ['标题前缀', 'WPort', '客户端', '工具']) assert.ok(button(label).disabled)
+  for (const label of ['标题前缀', 'WPort', '客户端', '接入方式']) assert.ok(button(label).disabled)
   assert.ok(button('复制令牌').disabled)
   await switchTab('http')
   scope = '[role=tabpanel]'
@@ -828,13 +851,13 @@ test('独立设置页横幅加载失败后移除图片', async t => {
 
 test('取消最后一项关闭前缀，再开启恢复原选择', async t => {
   const { requests } = await mount(t)
-  await click('工具')
+  await click('接入方式')
   await click('WPort')
-  await click('工具')
+  await click('接入方式')
   assert.deepEqual(requests.at(-1), { action: 'titlePrefix', titlePrefixEnabled: false, titlePrefixParts: ['tool'] })
   assert.equal(button('标题前缀').getAttribute('aria-checked'), 'false')
   await click('标题前缀')
-  assert.equal(button('工具').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('接入方式').getAttribute('aria-pressed'), 'true')
   assert.equal(button('WPort').getAttribute('aria-pressed'), 'false')
 })
 
@@ -851,11 +874,11 @@ test('独立标题、前缀多选、开关与局部错误反馈', async t => {
   assert.equal(toggle.closest('section').querySelector('strong').textContent, '会话标题')
   assert.equal(toggle.getAttribute('role'), 'switch')
   assert.equal(toggle.getAttribute('aria-checked'), 'true')
-  await click('工具')
+  await click('接入方式')
   await click('客户端')
   assert.deepEqual(requests.at(-1).titlePrefixParts, ['whaleport', 'client', 'tool'])
-  assert.ok(page().includes('前缀顺序固定为「WPort → 客户端 → 工具」。当前示例：[WPort][Codex][CLI] 任务。勾选「客户端」时，新建会话或修改标题须提供客户端短名。'))
-  await click('工具')
+  assert.ok(page().includes('前缀顺序固定为「WPort → 客户端 → 接入方式」。当前示例：[WPort][Codex][CLI] 任务。勾选「客户端」时，新建会话或修改标题须提供客户端短名。'))
+  await click('接入方式')
   await click('WPort')
   await click('标题前缀')
   assert.equal(button('标题前缀').getAttribute('aria-checked'), 'false')
@@ -863,8 +886,8 @@ test('独立标题、前缀多选、开关与局部错误反馈', async t => {
   assert.equal(button('客户端'), undefined)
   await click('标题前缀')
   state.rejectPrefix = true
-  await click('工具')
-  assert.match(button('工具').closest('section').querySelector('[role=alert]').textContent, /前缀/)
+  await click('接入方式')
+  assert.match(button('接入方式').closest('section').querySelector('[role=alert]').textContent, /前缀/)
   assert.equal(button('客户端').getAttribute('aria-pressed'), 'true')
   state.rejectPrefix = false
   await click('WPort')

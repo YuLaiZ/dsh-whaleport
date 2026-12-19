@@ -4,6 +4,20 @@
 
 本文件记录 `@yulaiz/dsh-whaleport`（大肥鱼码头）各版本的用户可见变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.1.1] - 2026-12-19
+
+### 简体中文
+
+- **CLI 启动脚本**随插件加载自动升级。已安装的旧脚本会保留有效路径，无需重装 CLI。Windows 上，Node.js 或插件路径含中文等非 ASCII 字符时，脚本会临时切换到 UTF-8 代码页，退出前恢复原代码页。修复了中文路径下的 `MODULE_NOT_FOUND` 错误和切换代码页时丢失文件重定向输入的问题。
+- 在 Windows 上安装 CLI 时，WhalePort 会将 `%USERPROFILE%\.local\bin` 加入用户 `PATH`，保留 `REG_EXPAND_SZ`、避免重复添加并广播变更。新开终端后生效。卸载时，只有目录为空才移除这条路径。PATH 更新失败时会显示提示，不影响脚本安装或卸载。通过「复制给 AI」安装时，助手可以用完整路径验证连接。macOS 上的 shell 配置和 `PATH` 保持不变。
+- 设置页将第三个**标题前缀**选项从「工具」改为「接入方式」，配置键仍为 `tool`。
+
+### English
+
+- **CLI launchers** now upgrade automatically when the plugin loads, keeping valid paths. On Windows, launchers with non-ASCII Node.js or plugin paths temporarily switch to UTF-8 and restore the original code page on exit. This fixes `MODULE_NOT_FOUND` errors on those paths and preserves redirected file input during code page changes.
+- **Windows user `PATH` management**: Installing the CLI on Windows adds `%USERPROFILE%\.local\bin` to the current user's `PATH` (preserving `REG_EXPAND_SZ`, deduplicating, and broadcasting the change for new terminals). Uninstalling removes it if no other files remain in that directory. Update failures show a non-fatal warning without blocking script install or uninstall. The AI instructions now use the full path to verify the connection if the terminal cannot find the command. macOS continues to leave shell config and `PATH` untouched.
+- **Title prefix label**: Renamed the third title prefix label in Settings from "Tool" to "Method" (keeping the config key `tool` unchanged).
+
 ## [0.1.0] - 2026-12-19
 
 ### 简体中文

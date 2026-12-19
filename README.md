@@ -17,7 +17,7 @@
 - **后台单开接单，不抢主窗口**：每次派活都在 DSH 另起一个独立顶层会话（DSH 自己的会话也能调 CLI 自调度），不打扰手头对话，还会等子代理和后台 Workflow 全部收工才交卷。
 - **三条并行通道，9 个核心操作**：命令行（CLI）、MCP（stdio 与 Streamable HTTP）与本地 HTTP API 齐头并进；同一套 9 项操作覆盖查工作区/模型/权限、派发、续用、审批作答、查进度与取结果，支持单次最长 30 分钟的分段长等待。
 - **权限不串味，审批可遥控**：按会话独立指定权限预设（`read-only` / `workspace-write` 等），**绝不污染**你手动新建会话时的全局默认权限；审批与提问默认由 WhalePort 远程接管（附带工具参数预览），随时可一键单向转回当前实例的 DSH 界面；就算中途停服，在跑的活也不会断，挂起的审批会自动交回界面处理。
-- **多选标题前缀，一眼认清谁派的活**：支持固定顺序多选 `WPort → 客户端 → 工具`（如 `[WPort][Codex][CLI] 检查日志`）；没填标题时，会等自动摘要生成后补上前缀；勾选「客户端」后自动把关 `client` 短名，避免漏传留下一堆空白会话。
+- **多选标题前缀，一眼认清谁派的活**：支持固定顺序多选 `WPort → 客户端 → 接入方式`（如 `[WPort][Codex][CLI] 检查日志`）；没填标题时，会等自动摘要生成后补上前缀；勾选「客户端」后自动把关 `client` 短名，避免漏传留下一堆空白会话。
 - **零额外依赖，附赠三套 Skill**：直接复用 DSH 的 Node.js，不用另外折腾运行环境。设置页一键装好托管 CLI 与 `whaleport-cli` / `whaleport-mcp` / `whaleport-http` 三套配套 Skill（默认只读派发、内置三级审批纪律），懒得手配还能直接点「复制给 AI」让助手自己搞定。
 
 ---
@@ -123,7 +123,7 @@ whaleport resume SESSION --permission read-only --prompt '复评最新改动' --
 ## 权限、标题与交互摘要
 
 - **权限预设**：用 `permissions` 查可选列表，传会话 ID 可看当前生效项；不传 `permission` 时，新会话沿用 DSH 当前默认权限。三套 Skill 默认显式传 `read-only`，只在明确授权的范围内切到 `workspace-write`。
-- **标题前缀**：「标题前缀」默认勾选「WPort」，可按 `WPort → 客户端 → 工具` 自由组合，取消最后一项会自动关掉前缀并在重新开启时还原上次勾选项。显式 `title` 含前缀上限为 80 UTF-8 字节。
+- **标题前缀**：「标题前缀」默认勾选「WPort」，可按 `WPort → 客户端 → 接入方式` 自由组合，取消最后一项会自动关掉前缀并在重新开启时还原上次勾选项。显式 `title` 含前缀上限为 80 UTF-8 字节。
 - **审批与提问**：`dispatch` 默认走 `interactionMode: whaleport`（也可指定 `desktop`）。遇到 `input-required` 先看 `pendingDetails` 核对操作与授权，再用 `respond` 远程拍板，或一键单向转交当前实例的 DSH 界面；非阻塞的 `continued` 后台提问不会挡住读取已完成结果，也不影响续用空闲会话。
 - **MCP & HTTP API**：在「MCP」页签选 stdio 点「复制给 AI」或「复制配置」，或切到 Streamable HTTP 一键复制带地址与令牌的现成配置；HTTP API 直接向 `/v1/<操作名>` 发带 Bearer Token 的 JSON `POST` 即可。
 

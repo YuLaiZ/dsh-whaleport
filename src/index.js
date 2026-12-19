@@ -151,6 +151,7 @@ export function service(api, logger = console, options = {}) {
   }
   async function configure(input, initializing = false) {
     const { action, port, id } = input
+    let pathWarning
     if (closed) throw Error('The service has been unloaded.')
     if (action === 'random') {
       const probe = createServer()
@@ -178,9 +179,12 @@ export function service(api, logger = console, options = {}) {
       conf = next
     } else if (action === 'token') {
       if (broken) throw Error('Cannot read the connection settings. Start the service to rebuild them, then update client tokens.')
-    } else if (action === 'install') install(id, nodePath)
-    else if (action === 'uninstall') uninstall(id)
-    else if (action !== 'status') throw Error('Unknown settings action.')
+    } else if (action === 'install') {
+      pathWarning = install(id, nodePath)?.pathWarning
+    } else if (action === 'uninstall') {
+      pathWarning = uninstall(id)?.pathWarning
+    } else if (action !== 'status') throw Error('Unknown settings action.')
+    if (pathWarning) logger.warn('WhalePort: ' + pathWarning)
     if (closed) return
     const url = listener?.listening ? 'http://' + loopback + ':' + conf.port : null
     if (['stop', 'rotate'].includes(action)) {
@@ -199,6 +203,7 @@ export function service(api, logger = console, options = {}) {
       url,
       error,
       ...(previousPort === undefined ? {} : { previousPort }),
+      ...(pathWarning ? { pathWarning } : {}),
       nodePath,
       links: links(),
       home,
