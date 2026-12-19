@@ -6,19 +6,25 @@
 
 ![Three agents give Whale-chan more coding tasks at the dock](assets/whaleport.webp)
 
-**WhalePort is open for business!** Let Codex, Claude Code, OpenCode, or local scripts hand off coding, review, and debugging jobs to your local DeepSeek Harness (DSH Desktop or DSH Web) anytime.
+**Why are Codex and Claude Code working overtime while Whale-chan gets to slack off?**
 
-Pick a workspace, model, and reasoning effort, and Whale-chan spins up a separate background session to get the job done **without hijacking your active chat**. Keep the returned `sessionId` handy to check progress, rule on approvals, collect the final reply, or send the next follow-up.
+WhalePort is open for business! Codex wants code written, Claude Code needs a review, and OpenCode just dropped off another bug. **Why wait in line? Send them all over!**
+
+Multiple AI assistants and local scripts can send jobs to DeepSeek Harness (DSH Desktop or Web) on your machine at the same time via the CLI, HTTP API, or MCP. Pick a workspace, model, and reasoning effort for each job. **Whale-chan runs each one in its own background session without interrupting your chat.**
+
+Use each job’s `sessionId` to check progress, handle approvals, and collect results. Still more to do? Pick up where you left off in the same session.
+
+Three companion Agent Skills teach your other AI assistants how to boss Whale-chan around.
 
 ---
 
 ## Highlights
 
-- **Isolated background sessions, zero window hijacking**: Every dispatch starts a dedicated top-level session in DSH (and DSH sessions can even self-delegate via the CLI) without interrupting your active chat, waiting until subagents and background workflows wrap up.
-- **Three parallel lanes, 9 operations**: Connect over CLI, MCP (stdio or Streamable HTTP), or local HTTP API through one shared contract covering workspace/model/permission lookup, dispatch, resume, approval responses, status checks, and sliced long waits up to 30 minutes.
-- **Scoped permissions & exclusive gating**: Apply per-session permission presets (`read-only`, `workspace-write`, etc.) **without polluting** DSH's global default for manual chats. Approvals and questions route to WhalePort with argument previews and can be handed off one-way to the DSH interface for that instance. Stopping the service hands pending prompts back to that interface while running tasks keep going.
-- **Ordered title prefixes, clear at a glance**: Combine `WPort → Client → Method` tags (such as `[WPort][Codex][CLI] Check logs`), auto-prefix generated titles when omitted, and validate `client` upfront when the Client tag is on so you never leave behind blank sessions.
-- **Zero extra runtime + 3 companion Skills**: Runs on DSH's own Node.js—no separate runtime setup. Install the managed CLI and the `whaleport-cli`, `whaleport-mcp`, and `whaleport-http` Skills in one click from Settings (read-only by default, with three-tier approval discipline), or copy an AI-assisted setup prompt straight to your assistant.
+- **One whale, several jobs.** One assistant can send a whole batch of tasks at once, or several assistants can pitch in at the same time. Each task gets its own top-level DSH session, so you can track progress, handle approvals, and collect results separately. Whale-chan waits for subagents and background workflows to finish before handing in the result. It can even use the CLI to call in a helper.
+- **Three ways in, nine operations.** Use the CLI, MCP (stdio or Streamable HTTP), and the local HTTP API side by side. Each lets you list workspaces, models, and permissions, dispatch and resume tasks, answer approvals and questions, check progress, wait, and fetch results. For longer jobs, wait in intervals of up to 30 minutes each.
+- **Your job, your ground rules.** Pick a permission preset such as `read-only` or `workspace-write` for each session without changing the default for chats you start manually. WhalePort handles approvals and questions by default and lets you preview tool arguments before approving. You can hand control back to that DSH instance’s interface at any time. The handoff is one-way. Stopping WhalePort returns pending requests to DSH while tasks keep running.
+- **Who sent this one?** Combine title tags in the fixed order `WPort → Client → Method`, as in `[WPort][Codex][CLI] Check logs`. Leave the title blank and WhalePort adds the tags once DSH generates a summary. With Client selected, WhalePort checks for a short `client` name before creating a session so a missing name won’t leave an empty chat behind.
+- **Teach an AI to fish.** Install the managed CLI and the three Skills (`whaleport-cli`, `whaleport-mcp`, and `whaleport-http`) individually in Settings, or click “Copy instructions for AI” to have your assistant do it. The CLI uses DSH’s own Node.js runtime. All three Skills default to read-only dispatch and follow a three-tier approval policy.
 
 ---
 
