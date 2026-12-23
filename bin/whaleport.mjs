@@ -13,8 +13,17 @@ function parseJSON(value, source) {
   }
 }
 
+// A CLI wait may budget up to 24 hours or run until done. It is sent as slices of at most
+// 240000 ms, and every slice passes the single-request validation shared by HTTP and MCP.
+const budgetOf = (untilDone, remaining) => (untilDone ? 240000 : Math.min(remaining, 240000))
+const sliceOf = (args, remaining) => ({ sessionId: args.sessionId, timeoutMs: budgetOf(args.untilDone, remaining) })
+// Validation keeps every field so that unknown options are rejected; only the CLI-only untilDone
+// is stripped and the total budget is replaced with a valid slice value.
+const validationOf = ({ untilDone, ...args }) => ({ ...args, timeoutMs: budgetOf(untilDone, args.timeoutMs ?? 30000) })
+
 async function call(name, args, signal, source = 'cli', profile, onProfile) {
-  validate(name, args)
+  if (source === 'cli' && name === 'wait') validate('wait', validationOf(args))
+  else validate(name, args)
   const { port, token, profile: selected } = resolveConnection(profile)
   onProfile?.(selected)
   if (name !== 'wait') return request(args, 30000)
@@ -24,10 +33,13 @@ async function call(name, args, signal, source = 'cli', profile, onProfile) {
   const deadline = Date.now() + remaining
   while (true) {
     signal?.throwIfAborted()
-    const slice = Math.min(remaining, 240000)
-    const result = await request({ ...args, timeoutMs: slice }, slice)
-    if (result.status !== 'timeout') return result
+    const slice = sliceOf(args, remaining)
+    validate('wait', slice)
+    const result = await request(slice, slice.timeoutMs)
+    // Only a plain slice timeout continues; input, runtime errors and final states return at once.
+    if (result.status !== 'timeout' || result.runtimeErrors?.length > 0) return result
     signal?.throwIfAborted()
+    if (args.untilDone) continue
     remaining = deadline - Date.now()
     if (remaining <= 0) return result
   }
@@ -57,6 +69,7 @@ async function main(argv) {
   let profile
   const valueOptions = new Set([
     '--cwd', '--provider', '--model', '--effort', '--prompt', '--permission', '--title', '--client', '--timeout-ms',
+    '--query', '--limit',
     '--interaction-mode', '--interaction-id', '--call-id', '--decision', '--feedback', '--custom', '--answers-json', '--selected',
   ])
   for (let i = 0; i < argv.length && argv[i] !== '--'; i++) {
@@ -83,17 +96,32 @@ Discovery:
   permissions [SESSION]         List permission presets and optionally show the current preset
   workspaces                    List registered DSH project workspaces
   models [--provider ID]        List available models and reasoning efforts
+  sessions [--cwd DIR] [--query TEXT] [--limit N]
+                                List recent top-level sessions without activating cold ones
+  --query TEXT                  Match session titles (case-insensitive substring)
+  --limit N                     Return at most N sessions (1 to 100, default 20)
 
 Tasks:
-  dispatch --model provider/model [--effort ID] [--cwd DIR] [--prompt TEXT] [--wait [--timeout-ms MS]]
+  dispatch --model provider/model [--effort ID] [--cwd DIR] [--prompt TEXT]
+           [--wait [--timeout-ms MS | --until-done]]
                                 Start a new DSH session and send a task
-  resume SESSION [--model provider/model [--effort ID]] [--prompt TEXT] [--wait [--timeout-ms MS]]
+  resume SESSION [--model provider/model [--effort ID]] [--prompt TEXT]
+                 [--wait [--timeout-ms MS | --until-done]]
                                 Send a follow-up instruction to an existing session
+  configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop]
+                    [--auto-handoff | --no-auto-handoff]
+                                Change permission, interaction routing or auto-handoff at runtime
+  stop SESSION                  Cancel the active turn of a session and return its latest status
 
-Options for dispatch and resume:
+Options for dispatch, resume and configure:
   --interaction-mode whaleport|desktop
                                 Route interactions (dispatch defaults to whaleport)
+  --auto-handoff | --no-auto-handoff
+                                Hand an unclaimed interaction to the DSH interface after 60 seconds
+                                (on by default for new sessions; resume and configure keep the old value)
   --permission PRESET           Apply a listed session preset (never custom)
+
+Options for dispatch and resume:
   --title TEXT                  Pin a session title (80 UTF-8 bytes including prefix)
   --client NAME                 Set the short name for client-based prefixes
 
@@ -113,9 +141,9 @@ Interactions:
   Use --call-id only for continued questions. Check pendingDetails first.
 
 Monitoring:
-  status SESSION                Check session progress and pending interactions
-  wait SESSION [--timeout-ms 30000]
-                                Wait until the session settles or needs input
+  status SESSION                Check session progress, pending interactions and runtime errors
+  wait SESSION [--timeout-ms MS | --until-done]
+                                Wait until the session settles, needs input or reports a runtime error
   result SESSION                Read the latest status and final reply
 
 Setup & MCP:
@@ -126,7 +154,9 @@ Setup & MCP:
 Notes:
   - --cwd defaults to the current directory (must be a registered workspace root).
   - Omit --prompt to read the task from stdin; add --wait to wait after sending.
-  - --timeout-ms accepts 1 to 1800000 ms (default 30000).
+  - --timeout-ms accepts 1 to 86400000 ms (default 30000); --until-done has no time limit.
+  - Long waits are sent as slices of at most 240000 ms. HTTP and MCP keep a 30-minute limit per request.
+  - Exit code 2 marks failed, unknown, timeout, input-required or a runtime error that needs attention.
   - After a timeout, run wait with the same session ID instead of resending.`)
   if (name === '--version') return console.log(pkg.version)
   if (name === 'mcp') {
@@ -143,9 +173,13 @@ Notes:
     allowPositionals: true,
     options: {
       ...Object.fromEntries(
-        ['cwd', 'provider', 'model', 'effort', 'prompt', 'permission', 'title', 'client', 'timeout-ms'].map((k) => [k, { type: 'string' }]),
+        ['cwd', 'provider', 'model', 'effort', 'prompt', 'permission', 'title', 'client', 'timeout-ms', 'query', 'limit']
+          .map((k) => [k, { type: 'string' }]),
       ),
       wait: { type: 'boolean' },
+      'until-done': { type: 'boolean' },
+      'auto-handoff': { type: 'boolean' },
+      'no-auto-handoff': { type: 'boolean' },
       'interaction-mode': { type: 'string' },
       ...(name === 'respond' && {
         ...Object.fromEntries(['interaction-id', 'call-id', 'decision', 'feedback', 'custom', 'answers-json']
@@ -156,16 +190,24 @@ Notes:
       }),
     },
   })
-  let { wait, 'timeout-ms': ms, ...input } = values
+  let { wait, 'timeout-ms': ms, 'until-done': untilDone, ...input } = values
   const send = ['dispatch', 'resume'].includes(name)
-  if (positionals.length > 1 || (wait && !send) || (ms !== undefined && !wait && name !== 'wait'))
+  const positional = { sessions: 0, stop: 1, configure: 1 }[name]
+  if (positionals.length > 1 || (wait && !send) || (ms !== undefined && !wait && name !== 'wait')
+    || (positional !== undefined && positionals.length !== positional))
     throw Error('Invalid arguments. Run "whaleport --help" to see usage.')
+  if (untilDone && ms !== undefined) throw Error('Choose --until-done or --timeout-ms.')
+  if (untilDone && !wait && name !== 'wait') throw Error('--until-done requires wait, dispatch --wait or resume --wait.')
   if (positionals.length) input.sessionId = positionals[0]
   for (const key of ['interaction-mode', 'interaction-id', 'call-id', 'handoff-to-desktop']) {
     if (!Object.hasOwn(input, key)) continue
     input[key.replace(/-(.)/g, (_, c) => c.toUpperCase())] = input[key]
     delete input[key]
   }
+  if (input['auto-handoff'] && input['no-auto-handoff']) throw Error('Choose --auto-handoff or --no-auto-handoff.')
+  if (input['auto-handoff'] || input['no-auto-handoff']) input.autoHandoff = !!input['auto-handoff']
+  delete input['auto-handoff']
+  delete input['no-auto-handoff']
   if (name === 'respond') {
     if (input['reject-plan']) {
       if (input.approve) throw Error('Choose --approve or --reject-plan.')
@@ -187,9 +229,13 @@ Notes:
     }
   }
   if (name === 'dispatch') input.cwd = resolve(input.cwd ?? '.')
+  if (name === 'sessions' && input.cwd !== undefined) input.cwd = resolve(input.cwd)
+  if (input.limit !== undefined) input.limit = Number(input.limit)
   const timing = ms === undefined ? {} : { timeoutMs: Number(ms) }
-  if (wait || name === 'wait') validate('wait', { sessionId: 'check', ...timing })
-  if (name === 'wait') Object.assign(input, timing)
+  if (ms !== undefined && !(Number.isInteger(timing.timeoutMs) && timing.timeoutMs >= 1 && timing.timeoutMs <= 86400000))
+    throw Error('--timeout-ms accepts 1 to 86400000 ms.')
+  const long = untilDone ? { untilDone: true } : {}
+  if (name === 'wait') Object.assign(input, timing, long)
   if (send && input.prompt === undefined) {
     if (process.stdin.isTTY) throw Error('Provide --prompt or pipe the task on stdin.')
     input.prompt = readFileSync(0, 'utf8')
@@ -201,10 +247,11 @@ Notes:
   let result = await invoke(name, input)
   if (wait) {
     console.error(JSON.stringify(result))
-    result = await invoke('wait', { sessionId: result.sessionId, ...timing })
+    result = await invoke('wait', { sessionId: result.sessionId, ...timing, ...long })
   }
   console.log(JSON.stringify(result))
-  if (['failed', 'unknown', 'timeout', 'input-required'].includes(result.status)) process.exitCode = 2
+  if (['failed', 'unknown', 'timeout', 'input-required'].includes(result.status) || result.runtimeErrors?.length > 0)
+    process.exitCode = 2
 }
 main(process.argv.slice(2)).catch((e) => {
   console.error('whaleport: ' + e.message)

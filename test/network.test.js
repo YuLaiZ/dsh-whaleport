@@ -443,7 +443,7 @@ test('冲突、启停、端口、轮换、普通 API、独立 CLI 和两种 MCP'
       await client.connect(transport)
       const { tools } = await client.listTools()
       assert.ok(tools.some(tool => tool.name === 'respond'))
-      assert.equal(tools.length, 9)
+      assert.equal(tools.length, 12)
       if (catalog) assert.deepEqual(tools, catalog)
       catalog = tools
       for (const [name, args, key, value] of [
@@ -893,7 +893,226 @@ test('CLI 与 stdio 分段等待，预算耗尽、需要输入和取消时停止
   controller.abort()
   await cancelled
   await aborted.promise
+ assert.deepEqual(slices, [240000])
+})
+
+test('HTTP 与两种 MCP 提供 sessions、stop、configure 共 12 个工具，wait 超过 30 分钟仍被拒绝', async t => {
+  const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 10 })
+  const entry = service(api)
+  t.after(() => entry.dispose())
+  await entry.ready
+  const { port } = await entry.update({ action: 'random' })
+  const { url } = await entry.update({ action: 'start', port })
+  const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + read().token }
+  const post = (name, body) => fetch(url + '/v1/' + name, { method: 'POST', headers, body: JSON.stringify(body) })
+  assert.equal((await (await post('dispatch', task)).json()).sessionId, 's')
+  h.items.push(
+    { sessionId: 's', cwd: process.cwd(), running: false, updatedAt: 2, origin: 'user', projections: { values: { title: 'Review task' } } },
+    { sessionId: 'sub', cwd: process.cwd(), running: true, updatedAt: 3, origin: 'subagent', parentSessionId: 's' },
+  )
+  const listed = await (await post('sessions', { query: 'REVIEW', limit: 5 })).json()
+  assert.deepEqual(listed.sessions.map(s => [s.sessionId, s.interactionMode, s.permission]), [['s', 'whaleport', 'read-only']])
+  h.state.running = true
+  const stopped = await (await post('stop', { sessionId: 's' })).json()
+  assert.equal(stopped.accepted, true)
+  assert.equal(stopped.stopped, undefined)
+  assert.deepEqual(h.cancels, [{ sessionId: 's' }])
+  h.state.running = false
+  const configured = await (await post('configure', { sessionId: 's', autoHandoff: false, interactionMode: 'desktop' })).json()
+  assert.equal(configured.autoHandoff, false)
+  assert.equal(configured.interactionMode, 'desktop')
+  assert.equal(configured.permission, 'read-only')
+  assert.equal(configured.handedOffCount, 0)
+  for (const [name, body] of [['configure', { sessionId: 's' }], ['stop', {}], ['sessions', { limit: 101 }],
+    ['wait', { sessionId: 's', timeoutMs: 1800001 }]])
+    assert.equal((await post(name, body)).status, 400)
+  h.finish()
+  assert.equal((await post('wait', { sessionId: 's', timeoutMs: 1800000 })).status, 200)
+  for (const transport of [
+    new StreamableHTTPClientTransport(new URL(url + '/mcp'), { requestInit: { headers } }),
+    new StdioClientTransport({ command: process.execPath, args: [executable, 'mcp'], env: { [homeVariable]: home } }),
+  ]) {
+    const client = new Client({ name: 'test', version: '1' })
+    try {
+      await client.connect(transport)
+      const { tools } = await client.listTools()
+      assert.deepEqual(tools.map(tool => tool.name), [
+        'models', 'workspaces', 'permissions', 'dispatch', 'resume', 'respond', 'status', 'wait', 'result', 'sessions', 'stop', 'configure',
+      ])
+      const call = async (name, args) => {
+        const res = await client.callTool({ name, arguments: args })
+        return res.isError ? res.content[0].text : JSON.parse(res.content[0].text)
+      }
+      assert.deepEqual((await call('sessions', { query: 'review' })).sessions.map(s => s.sessionId), ['s'])
+      h.state.running = true
+      assert.equal((await call('stop', { sessionId: 's' })).accepted, true)
+      h.state.running = false
+      assert.equal((await call('configure', { sessionId: 's', interactionMode: 'whaleport' })).interactionMode, 'whaleport')
+      assert.equal((await call('wait', { sessionId: 's', timeoutMs: 1800000 })).status, 'completed')
+      assert.match(await call('wait', { sessionId: 's', timeoutMs: 1800001 }), /timeoutMs/)
+      assert.match(await call('wait', { sessionId: 's', timeoutMs: 86400000 }), /timeoutMs/)
+    } finally {
+      await client.close()
+    }
+  }
+  assert.equal(h.cancels.length, 3)
+})
+
+test('CLI wait、dispatch --wait 与 resume --wait 以 240 秒分片支持 24 小时 --timeout-ms 与 --until-done，遇 input-required、runtimeErrors 或连接错误立即退出', async t => {
+  const slices = [], script = []
+  const entry = service({
+    async dispatch() { return { sessionId: 's', status: 'accepted' } },
+    async resume() { return { sessionId: 's', status: 'accepted' } },
+    async wait({ sessionId, timeoutMs }) {
+      slices.push(timeoutMs)
+      assert.ok(timeoutMs >= 1 && timeoutMs <= 1800000, 'slice ' + timeoutMs)
+      const next = script.shift()
+      if (next) return { sessionId, ...next }
+      await new Promise(resolve => setTimeout(resolve, 10))
+      return { sessionId, status: 'timeout' }
+    },
+  })
+  t.after(() => entry.dispose())
+  await entry.ready
+  const { port } = await entry.update({ action: 'random' })
+  await entry.update({ action: 'start', port })
+  const run = async (args, stdin = '') => {
+    const cp = spawn(process.execPath, [executable, ...args])
+    let out = '',
+      err = ''
+    cp.stdout.on('data', (b) => (out += b))
+    cp.stderr.on('data', (b) => (err += b))
+    cp.stdin.end(stdin)
+    const [code] = await once(cp, 'close')
+    return { code, err, ...(out ? { result: JSON.parse(out) } : {}) }
+  }
+  // A six-hour budget is accepted and keeps sending 240 s slices until the session completes.
+  script.push({ status: 'timeout' }, { status: 'timeout' }, { status: 'completed', reply: 'done' })
+  assert.equal((await run(['wait', 's', '--timeout-ms', '21600000'])).result.reply, 'done')
+  assert.deepEqual(slices, [240000, 240000, 240000])
+  // The 24-hour boundary is accepted; one millisecond more fails before any request.
+  slices.length = 0
+  script.push({ status: 'completed' })
+  assert.equal((await run(['wait', 's', '--timeout-ms', '86400000'])).code, 0)
+  assert.equal((await run(['wait', 's', '--timeout-ms', '86400001'])).code, 1)
   assert.deepEqual(slices, [240000])
+  // --until-done has no deadline: timeouts continue until input-required returns with exit code 2.
+  slices.length = 0
+  script.push({ status: 'timeout' }, { status: 'timeout' }, { status: 'input-required', pendingDetails: [{ interactionId: 'i' }] })
+  const input = await run(['wait', 's', '--until-done'])
+  assert.equal(input.code, 2)
+  assert.equal(input.result.status, 'input-required')
+  assert.deepEqual(slices, [240000, 240000, 240000])
+  // A runtime error returns at once with the real running status and exit code 2.
+  slices.length = 0
+  script.push({ status: 'running', runtimeErrors: [{ code: 'QUOTA', message: 'quota exhausted' }] })
+  const quota = await run(['wait', 's', '--until-done'])
+  assert.equal(quota.code, 2)
+  assert.equal(quota.result.status, 'running')
+  assert.equal(quota.result.runtimeErrors[0].code, 'QUOTA')
+  assert.deepEqual(slices, [240000])
+  // A small budget is spent in shrinking slices before a final timeout exits with code 2.
+  slices.length = 0
+  const expired = await run(['wait', 's', '--timeout-ms', '100'])
+  assert.equal(expired.code, 2)
+  assert.equal(expired.result.status, 'timeout')
+  assert.ok(slices.length > 1 && slices.every(ms => ms <= 100), slices.join())
+  // dispatch --wait and resume --wait share the slicing for --until-done and long budgets.
+  slices.length = 0
+  script.push({ status: 'timeout' }, { status: 'completed', reply: 'ok' })
+  const dispatched = await run(['dispatch', '--model', 'zai/glm', '--prompt', 'go', '--wait', '--until-done'])
+  assert.equal(dispatched.code, 0)
+  assert.equal(dispatched.result.status, 'completed')
+  assert.equal(JSON.parse(dispatched.err).status, 'accepted')
+  assert.deepEqual(slices, [240000, 240000])
+  slices.length = 0
+  script.push({ status: 'timeout' }, { status: 'failed', reason: 'error', error: { code: 'RATE_LIMIT', message: 'busy' } })
+  const resumed = await run(['resume', 's', '--prompt', 'go', '--wait', '--timeout-ms', '2000000'])
+  assert.equal(resumed.code, 2)
+  assert.equal(resumed.result.error.code, 'RATE_LIMIT')
+  assert.deepEqual(slices, [240000, 240000])
+  // A connection failure ends the wait at once with exit code 1 instead of re-sending.
+  await entry.update({ action: 'stop' })
+  const gone = await run(['wait', 's', '--until-done'])
+  assert.equal(gone.code, 1)
+  assert.match(gone.err, /WhalePort settings/)
+})
+
+test('dispatch 与 resume 回执附带 profile 与 autoHandoff，sessions、stop、configure 解析 CLI 参数并校验互斥与位置参数', async t => {
+  const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 10 })
+  const seen = []
+  for (const name of ['dispatch', 'resume', 'sessions', 'stop', 'configure']) {
+    const original = api[name]
+    t.mock.method(api, name, function (...args) {
+      seen.push([name, args[0]])
+      return original.apply(this, args)
+    })
+  }
+  h.ctx.get = key => ({
+    permissionPresets: h.presets,
+    commands: { execute: async (agent, command) => {
+      h.presets.set(agent.session, command.slice('/permission '.length))
+      return { result: { kind: 'success' } }
+    } },
+  })[key]
+  const entry = service(api)
+  t.after(() => entry.dispose())
+  await entry.ready
+  const { port } = await entry.update({ action: 'random' })
+  await entry.update({ action: 'start', port })
+  const sent = name => seen.filter(([n]) => n === name).at(-1)[1]
+  h.items.push(
+    { sessionId: 's', cwd: process.cwd(), running: false, updatedAt: 2, origin: 'user', projections: { values: { title: 'Review' } } },
+    { sessionId: 'cold', cwd: process.cwd(), running: false, updatedAt: 1, origin: 'user', projections: { values: { title: 'Other' } } },
+  )
+  // Receipts carry the selected profile and the effective autoHandoff.
+  const created = await cli(['dispatch', '--model', task.model, '--effort', task.effort, '--prompt', 'go', '--no-auto-handoff'])
+  assert.equal(created.profile, 'desktop')
+  assert.equal(created.autoHandoff, false)
+  assert.equal(sent('dispatch').autoHandoff, false)
+  h.finish()
+  const resumed = await cli(['resume', 's', '--prompt', 'go', '--auto-handoff'])
+  assert.equal(resumed.profile, 'desktop')
+  assert.equal(resumed.autoHandoff, true)
+  assert.equal(sent('resume').autoHandoff, true)
+  // sessions: --cwd becomes absolute, --query is text and --limit becomes a number; a value that
+  // looks like --profile belongs to --query instead of the profile scan.
+  assert.deepEqual((await cli(['sessions', '--cwd', '.', '--query', 'review', '--limit', '1'])).sessions.map(s => s.sessionId), ['s'])
+  assert.deepEqual(sent('sessions'), { cwd: process.cwd(), query: 'review', limit: 1 })
+  assert.deepEqual(await cli(['sessions', '--query=--profile=web', '--limit=2']), { sessions: [] })
+  assert.deepEqual(sent('sessions'), { query: '--profile=web', limit: 2 })
+  assert.match(await cli(['sessions', '--limit', '--profile=web'], '', 1), /ambiguous/)
+  // stop and configure take exactly one session ID and map the flags.
+  h.state.running = true
+  assert.equal((await cli(['stop', 's'])).accepted, true)
+  assert.deepEqual(sent('stop'), { sessionId: 's' })
+  h.state.running = false
+  const configured = await cli(['configure', 's', '--permission', 'auto', '--interaction-mode', 'desktop', '--no-auto-handoff'])
+  assert.equal(configured.permission, 'auto')
+  assert.equal(configured.interactionMode, 'desktop')
+  assert.equal(configured.autoHandoff, false)
+  assert.deepEqual(sent('configure'), { sessionId: 's', permission: 'auto', interactionMode: 'desktop', autoHandoff: false })
+  // Exclusivity, positional and budget checks fail before any request is sent.
+  const before = seen.length
+  const dispatch = ['dispatch', '--model', task.model, '--prompt', 'go']
+  for (const [args, pattern] of [
+    [['stop'], /Invalid arguments/], [['stop', 's', 'extra'], /Invalid arguments/],
+    [['configure'], /Invalid arguments/], [['configure', 's', 'extra'], /Invalid arguments/],
+    [['sessions', 'extra'], /Invalid arguments/],
+    [['wait', 's', '--until-done', '--timeout-ms', '1000'], /--until-done or --timeout-ms/],
+    [[...dispatch, '--wait', '--until-done', '--timeout-ms', '1000'], /--until-done or --timeout-ms/],
+    [[...dispatch, '--until-done'], /--until-done requires/],
+    [['resume', 's', '--prompt', 'go', '--until-done'], /--until-done requires/],
+    [['status', 's', '--until-done'], /--until-done requires/],
+    [[...dispatch, '--auto-handoff', '--no-auto-handoff'], /--auto-handoff or --no-auto-handoff/],
+    [['resume', 's', '--prompt', 'go', '--auto-handoff', '--no-auto-handoff'], /--auto-handoff or --no-auto-handoff/],
+    [['configure', 's', '--auto-handoff', '--no-auto-handoff'], /--auto-handoff or --no-auto-handoff/],
+    [['wait', 's', '--timeout-ms', '0'], /1 to 86400000/], [['wait', 's', '--timeout-ms', '86400001'], /1 to 86400000/],
+    [['wait', 's', '--timeout-ms', 'abc'], /1 to 86400000/], [['wait', 's', '--timeout-ms', '1.5'], /1 to 86400000/],
+    // An extra option is no longer dropped by the wait slice projection before validation.
+    [['wait', 's', '--permission', 'auto'], /Invalid argument: permission/],
+  ]) assert.match(await cli(args, '', 1), pattern)
+  assert.equal(seen.length, before)
 })
 
 test('旧连接配置补齐缺省字段，非法值不回退', () => {
