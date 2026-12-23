@@ -4,7 +4,7 @@
 
 Once connected, MCP clients like Claude Code, Cursor, and Codex can hand off tasks to DSH, check progress, and collect answers directly. Keep DSH running, switch to **MCP** under **Connection methods** in DSH Settings → **WhalePort**, pick a transport, and optionally install [MCP Skill](../skills/whaleport-mcp/SKILL.md) so assistants use the tools smoothly.
 
-Both transports expose the exact same nine tools. For local desktop use, **stdio** is recommended:
+Both transports expose the exact same twelve tools. For local desktop use, **stdio** is recommended:
 
 | Transport | Best for | Setup |
 | --- | --- | --- |
@@ -73,7 +73,7 @@ Update the configuration and reconnect whenever the port or token changes. This 
 
 After saving your client settings and restarting/reloading the client:
 
-1. Confirm that `whaleport` exposes all 9 tools: `workspaces`, `models`, `permissions`, `respond`, `dispatch`, `resume`, `status`, `wait`, and `result`.
+1. Confirm that `whaleport` exposes all 12 tools: `workspaces`, `models`, `permissions`, `sessions`, `respond`, `dispatch`, `resume`, `configure`, `stop`, `status`, `wait`, and `result`.
 2. Ask your AI assistant to list your current DSH workspaces and available models. If it returns the real list (a tool list alone under `stdio` does not verify DSH connectivity), you are ready to go.
 
 ## Tool call reference (for debugging)
@@ -104,7 +104,23 @@ If you are inspecting or testing raw MCP `tools/call` payloads, use the formats 
 
 3. **Read or follow up (`result` / `resume`)**: Read the latest snapshot with `result`; call `resume` only when sending a new instruction.
 
-**Permissions and interactions**. Call `permissions` with `{}` for presets or `sessionId` for current permissions. Both `dispatch` and `resume` accept `permission`, `title`, `client` and `interactionMode`. An explicit title disables automatic summaries. New sessions default to `whaleport`. Choose `desktop` to handle requests in the DSH interface for this instance. Omit the mode on resume to retain the in-memory route.
+4. **Locate, reconfigure, or stop (`sessions` / `configure` / `stop`)**: Use `sessions` to locate an original session after a lost receipt or when several tasks run (cold sessions are not activated); use `configure` while a session runs to change its permission, routing, or auto-handoff (pass at least one); use `stop` to cancel the active turn.
+
+```json
+{"name":"sessions","arguments":{"query":"review","limit":10}}
+```
+
+```json
+{"name":"configure","arguments":{"sessionId":"session-example","interactionMode":"whaleport","autoHandoff":false}}
+```
+
+```json
+{"name":"stop","arguments":{"sessionId":"session-example"}}
+```
+
+`configure` applies the permission first; a failure stops at once without touching the interaction mode, auto-handoff, or pending items. Switching to `desktop` hands every WhalePort-held pending item of that session to the DSH interface for this instance once and returns `handedOffCount`; changing the permission never approves a pending request, so re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). `stop` returns `accepted: true`, or `accepted: false` with `alreadyIdle: true` when the root turn was idle or unloaded; both include the latest snapshot, and subagents or workflows still running are not cancelled.
+
+**Permissions and interactions**. Call `permissions` with `{}` for presets or `sessionId` for current permissions. Both `dispatch` and `resume` accept `permission`, `title`, `client`, `interactionMode` and `autoHandoff`. An explicit title disables automatic summaries. New sessions default to `whaleport`. Choose `desktop` to handle requests in the DSH interface for this instance. Omit the mode on resume to retain the in-memory route (lost after a plugin reload). `autoHandoff` controls whether an unclaimed interaction in `whaleport` mode hands off to the interface after 60 seconds: new sessions default to `true`, and `resume` / `configure` keep the old value when omitted. Only a `wait` that returns the interaction stops the timer; `status`, `result`, and `sessions` stay read-only. Dispatch and resume receipts carry `profile`, the instance that actually took the request; reopen an original session with `status` using that `profile` and the `sessionId`.
 
 Check `isError` first. `content[0].text` holds error text on failure or a JSON string on success. Verify delivery before retrying interrupted submissions. On `input-required` check ownership and authorization in `pendingDetails`. This example transfers one WhalePort request to the DSH interface for this instance.
 
@@ -112,4 +128,6 @@ Check `isError` first. `content[0].text` holds error text on failure or a JSON s
 {"name":"respond","arguments":{"sessionId":"session-example","interactionId":"interaction-example","handoffToDesktop":true}}
 ```
 
-Answer `continued` items by `callId`. For `desktop` items, inspect and respond in the DSH interface for this instance. Continue with `wait` after resolution. See the [HTTP API guide](HTTP-API.en.md) for all arguments and receipts.
+Answer `continued` items by `callId`. For `desktop` items, inspect and respond in the DSH interface for this instance. Continue with `wait` after resolution.
+
+**Error passthrough**. `status`, `wait`, and `result` pass DSH error text and fields through unchanged: a terminal failure of the ended root turn arrives in `error` (`message`, `code`, HTTP `status`, `providerRetryAfterMs`, `requestId`, `offloadImages`); while the host is still retrying or a subagent failed but the root keeps running, the snapshot keeps the real `running` and adds `runtimeErrors` (source `sessionId`, `isSubagent`, `retrying`, and more), and `wait` returns a not-yet-reported error at once. Never conclude quota exhaustion from 429 alone; judge from the text. Once confirmed, tell the user the affected session, model, and state and ask what to do next, keeping the session; until the user decides, do not retry, switch model, provider, or account, lower reasoning effort, dispatch again, or take over the work. While the host is still retrying, never `resume`; to pause, only `stop`; only when the user explicitly asks to continue with another model, `stop` first, confirm the session is reusable, then `resume`. A single MCP `wait` is capped at 30 minutes (`timeoutMs` up to `1800000`). See the [HTTP API guide](HTTP-API.en.md) for all arguments and receipts.

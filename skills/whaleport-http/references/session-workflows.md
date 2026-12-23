@@ -2,28 +2,61 @@
 
 ## Delegate an independent review
 
-Confirm the workspace root, model, effort, permitted actions, and expected output. Keep any read-only restrictions in the task itself. Start a new top-level session once.
+Confirm the workspace root, model, effort, permitted actions, expected output, and who approves. Keep any read-only restrictions in the task itself. Start a new top-level session once.
 
-Use `dispatch` with the verified `cwd`, `model`, `permission: "read-only"`, `title: "Project review"`, optional `effort` and a prompt such as “Review the current candidate without editing files. Give evidence for each finding and identify the version reviewed.” For a synchronous workflow, follow the receipt with `wait` using its `sessionId`.
+Use `dispatch` with the verified `cwd`, `model`, `permission: "read-only"`, `title: "Project review"`, optional `effort` and a prompt such as “Review the current candidate without editing files. Give evidence for each finding and identify the version reviewed.” For a synchronous workflow, follow the receipt with `wait` using its `sessionId`; a single `wait` accepts at most 1800000 ms, so call it again on the same ID for longer runs.
 
-Record the returned session ID, actual selection, task, and candidate version. If the user asked only for dispatch, report the receipt. When the user needs a final result, wait through completion and check the reply.
+Record the returned session ID, `profile`, actual selection, task, candidate version, `interactionMode` and `autoHandoff`. If the user asked only for dispatch, report the receipt. When the user needs a final result, wait through completion and check the reply.
+
+## Decide who waits and who approves
+
+| User request | Mode | Waiting |
+| --- | --- | --- |
+| The result is needed to continue | `whaleport` | Keep waiting, apply the decision rules, keep auto-handoff on unless told otherwise. |
+| Deliver only, the user will check later | `desktop` | Do not wait. Tell the user approvals land in the DSH interface for this instance. |
+| The user names an approval owner | Follow it | Wait only when the user wants follow-up. |
+| Only the main agent may handle interactions | `whaleport` with `autoHandoff: false` | Keep waiting. |
+| Overnight multi-hour run without listening | `desktop` when no follow-up is required | Settle foreseeable permissions and decisions before sending; check with `status` / `result` later. |
 
 ## Continue a review after fixes
 
 Read the previous result and verify that the target session is idle. Send one new instruction only after the candidate has changed or the user requests further work.
 
-Call `result` with the original ID. Then call `resume` with `{"sessionId":"SESSION","permission":"read-only","prompt":"Review the entire updated candidate independently."}` and `wait` on that ID.
+Call `result` with the original ID. Then call `resume` with `{"sessionId":"SESSION","permission":"read-only","interactionMode":"whaleport","prompt":"Review the entire updated candidate independently."}` and `wait` on that ID.
 
 ## Work in parallel
 
-Use one dispatch per independent task. Track each task's ID separately, for example a test review and a documentation review. Keep overlapping writes out of parallel assignments. Wait on each ID, report failures independently, and match each reply to the correct candidate before combining results.
+Use one dispatch per independent task. Track each task's ID and `profile` separately, for example a test review and a documentation review. Keep overlapping writes out of parallel assignments. Wait on each ID, report failures independently, and match each reply to the correct candidate before combining results.
+
+## Recover the original session
+
+Use this after the script or client restarts or the context is compacted. Do not create a new session for the same task.
+
+1. Use the saved receipt: read the connection file of the saved `profile` and call `status` with `{"sessionId":"SESSION"}`. Never `dispatch` or `resume` again just to find the task.
+2. Only when the receipt is lost, incomplete, or several tasks run, call `sessions` with `{"cwd":"/absolute/workspace/root","query":"review","limit":10}` and match by workspace, title and `updatedAt`. If two candidates look alike, ask the user instead of guessing.
+3. Read the snapshot: `running` means keep going; `input-required` means inspect `pendingDetails`; `failed` with `error` or `runtimeErrors` means apply the error rule in SKILL.md; `completed` means read `reply` with `result`.
+4. Distinguish the two intents:
+   - **Take a look**: only `status` / `result`. Do not `wait`, do not `configure`, and do not change who owns a pending approval.
+   - **Keep following up**: `configure` with `{"sessionId":"SESSION","interactionMode":"whaleport"}` when the route was lost, then `wait`. Call `resume` only when the session is idle or failed and the user asks to continue.
+5. If `status` shows an approval that must stay with you while you ask the user, call `wait` once to claim it before asking, or it hands off to the DSH interface after 60 seconds.
 
 ## Recover after a timeout or interruption
 
-1. With a known ID, check `status` with `{"sessionId":"SESSION"}`. If no receipt arrived, inspect the selected DSH instance to determine whether the prompt was accepted.
-2. If work continues, call `wait` with a budget shorter than the client timeout. Do not poll in a tight loop.
-3. On `input-required`, apply the decision rules in SKILL.md. Resume `wait` on the original ID after settlement. If a model quota stopped work, preserve the session and report the interruption. A wait cannot restart a failed turn.
-4. When settled, inspect the reply or failure reason. Only send a new instruction when authorized.
+1. With a known ID, check `status` with `{"sessionId":"SESSION"}`. If no receipt arrived, inspect the selected DSH instance or `sessions` to determine whether the prompt was accepted.
+2. If work continues, call `wait` with an HTTP timeout above `timeoutMs`. Do not poll in a tight loop.
+3. On `input-required`, apply the decision rules in SKILL.md. Resume `wait` on the original ID after settlement. If a quota stopped work, preserve the session and report the interruption. A wait cannot restart a failed turn.
+4. On a non-empty `runtimeErrors`, apply the error rule and the retry-period action table in operations.md. A dropped connection says nothing about the DSH task: check `status` before sending anything.
+5. When settled, inspect the reply or failure reason. Only send a new instruction when authorized.
+
+## Correct or stop a running session
+
+Change the route or preset without a new prompt when the user asks for it mid-run. POST these bodies to `/v1/configure` or `/v1/stop`.
+
+```json
+{"sessionId":"SESSION","permission":"workspace-write"}
+```
+
+Or `{"sessionId":"SESSION","interactionMode":"desktop"}` to move all pending items to the DSH interface for this instance. `stop` takes `{"sessionId":"SESSION"}` and cancels the active turn. `configure` never approves a pending request; re-read `pendingDetails` after it. `stop` returns `accepted: true` or `alreadyIdle: true` plus the latest snapshot; report subagents or workflows that still run instead of claiming everything stopped.
 
 ## Delegate from DSH itself
 
@@ -31,6 +64,6 @@ From the original DSH session, confirm that the local API responds to a workspac
 
 ## Coordinate pending work
 
-Track each root ID, `permission`, `title`, `client` (when required) and `interactionMode` alongside the assignment. Confirm `permissions` before continuing. Assign one responder per item across clients. Read `pendingDetails` again after every `respond`. For a child, keep the root as the response target and use the child's details for context.
+Track each root ID, `profile`, `permission`, `title`, `client` (when required), `interactionMode` and `autoHandoff` alongside the assignment. Confirm `permissions` before continuing. Assign one responder per item across clients. Read `pendingDetails` again after every `respond` or `configure`. For a child, keep the root as the response target and use the child's details for context.
 
-A proposed change from review to implementation needs user approval. Block an actual unauthorized write. Leave any open scope question pending while you ask. A reply cannot raise permissions. After the turn settles, use an authorized `resume` on the idle session with the new preset. A handoff transfers just one request.
+A proposed change from review to implementation needs user approval. Block an actual unauthorized write. Leave any open scope question pending while you ask. A reply cannot raise permissions. After the turn settles, use an authorized `resume` on the idle session with the new preset, or `configure` while it runs. `handoffToDesktop` transfers just one request; `configure` with `interactionMode: "desktop"` transfers all of them once.

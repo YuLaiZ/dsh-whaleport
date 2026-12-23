@@ -62,26 +62,31 @@ def call(operation, **args):
 print(call("models"))
 ```
 
-## Nine operations
+## Twelve operations
 
-Brackets mark optional fields. Strings must be nonblank. `timeoutMs` is an integer. `respond` also accepts the booleans and arrays below. Extra fields are rejected. MCP tools share this contract.
+Brackets mark optional fields. Strings must be nonblank. `timeoutMs` and `limit` are integers, `autoHandoff` is a boolean, and `respond` also accepts the booleans and arrays below. Extra fields are rejected. MCP tools share this contract.
 
 | Operation | Request fields | Response |
 | --- | --- | --- |
 | `workspaces` | `{}` | Array of workspaces with `id`, `path`, and `title` when available |
 | `models` | `[provider]` | Array grouped by `provider`; each group has `models` or `error`, and each model has `model`, `efforts`, and optional `defaultEffort` |
 | `permissions` | `[sessionId]` | Preset catalog and optional session permissions |
+| `sessions` | `[cwd], [query], [limit]` | Light summaries of top-level sessions by recent activity, without activating cold ones |
 | `respond` | `sessionId`, `interactionId` / `callId`, one action | Settlement or handoff receipt |
-| `dispatch` | `cwd, model, prompt, [effort], [permission], [title], [client], [interactionMode]` | Create a new top-level session and return a receipt |
-| `resume` | `sessionId, prompt, [model], [effort], [permission], [title], [client], [interactionMode]` | Append a message to an idle, unarchived top-level session and return a receipt |
+| `dispatch` | `cwd, model, prompt, [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | Create a new top-level session and return a receipt |
+| `resume` | `sessionId, prompt, [model], [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | Append a message to an idle, unarchived top-level session and return a receipt |
+| `configure` | `sessionId`, at least one of `permission` / `interactionMode` / `autoHandoff` | Applied values and the latest snapshot |
+| `stop` | `sessionId` | Cancel receipt (`accepted` or `alreadyIdle`) and the latest snapshot |
 | `status` | `sessionId` | Latest session snapshot |
 | `result` | `sessionId` | Same as `status`, including `reply` when available |
-| `wait` | `sessionId, [timeoutMs]` | Snapshot after waiting or a timeout object; budget `1`–`1,800,000` ms, default `30,000` |
+| `wait` | `sessionId, [timeoutMs]` | Snapshot after waiting, a runtime error that needs attention, or a timeout object; budget `1`–`1,800,000` ms, default `30,000` |
 
 **Parameter rules**:
 - **`cwd`**: Must be an absolute path matching exactly one registered workspace root.
 - **`model` and `effort`**: `model` must use the full `provider/model` route from `models`. Supplying `effort` requires `model`. Omitting `effort` on `dispatch` validates against the model's default; omitting both on `resume` validates and keeps the session's current selection.
 - **Pre-flight checks**: WhalePort verifies the host catalog, resolved configuration, and session selection before dispatching, failing fast if anything cannot be confirmed (though upstream provider routing issues cannot be checked locally).
+- **`autoHandoff`**: Boolean. Controls whether an unclaimed interaction in `whaleport` mode hands off to the DSH interface for this instance after 60 seconds. New sessions default to `true`; `resume` and `configure` keep the old value when omitted and override it when passed. `desktop` mode needs no timer.
+- **`limit`**: For `sessions`, `limit` is `1`–`100` (default `20`); `cwd` must be the absolute session workspace and `query` matches titles case-insensitively.
 
 ## Permissions, titles and routing
 
@@ -90,7 +95,26 @@ Brackets mark optional fields. Strings must be nonblank. `timeoutMs` is an integ
 - `title` pins the title and disables automatic summaries. Explicit titles return `title` and `titleTruncated` (the host result differs from the prefixed request). Allow 80 UTF-8 bytes including the prefix. On new sessions without a title, WhalePort tries to prefix the generated title if enabled. A manual rename cancels this step.
 - Select multiple prefix tags in the fixed order WPort → Client → Method. In local settings, `titlePrefixEnabled` defaults to true and `titlePrefixParts` defaults to `["whaleport"]`. The array must be nonempty. WhalePort removes duplicates and orders tags by `whaleport`, `client`, then `tool`. Legacy `titlePrefixMode` counts as one selection.
 - When the Client prefix is enabled, `dispatch` and `resume` with an explicit `title` require a short `client` name. You can omit it on `resume` without a title. WhalePort strips square brackets and keeps up to 16 UTF-8 bytes. If a required name is missing or empty after cleaning, the API returns HTTP 400 before creating a session or sending a message. With all three selected, an example is `[WPort][Codex][HTTP]`. On `/v1`, `X-WhalePort-Source` recognizes `cli` and `mcp` and otherwise uses HTTP. Tags are for attribution only.
-- `interactionMode` accepts `whaleport` (dispatch default, intercepting new approvals and questions for the root and its children) or `desktop`. Omit on resume to retain the in-memory route. Recheck after plugin reload. Receipts and snapshots include `permission` and `interactionMode` when available.
+- `interactionMode` accepts `whaleport` (dispatch default, intercepting new approvals and questions for the root and its children) or `desktop`. Omit on resume to retain the in-memory route. Recheck after plugin reload. Receipts and snapshots include `permission`, `interactionMode`, and `autoHandoff` when available; dispatch and resume receipts also carry `profile`, the instance that actually took the request.
+- **60-second auto-handoff**: In `whaleport` mode each new interaction has its own timer. If no external `wait` claims it within 60 seconds, it hands off to the DSH interface for this instance (only the display location changes; it never approves, escalates, or answers). Only a `wait` that returns `input-required` carrying that `interactionId` counts as a claim and stops the timer; `status`, `result`, `sessions`, and internal checks stay truly read-only and neither claim nor cancel it. If `status` reveals an approval you must keep while asking the user, call `wait` once to claim it before asking. The switch resets with a plugin reload.
+
+## Runtime control and session discovery
+
+- `configure` takes `sessionId` plus at least one of `permission`, `interactionMode`, `autoHandoff` (none of them returns HTTP 400). Order: validate the session and preset → apply and verify the permission (a failure stops at once without touching the interaction mode, auto-handoff, or pending items) → update `interactionMode` and `autoHandoff` → if switching to `desktop`, hand every WhalePort-held pending item of that session over once, regardless of `autoHandoff`. It returns `sessionId`, the applied `permission` / `interactionMode` / `autoHandoff`, `handedOffCount`, and the latest snapshot. Switching back to `whaleport` only takes over new interactions; a request already shown in the interface stays there. Changing the permission never approves an already pending request, so re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). `permission` persists with the DSH session, applies to the target root session only, never changes the global default, and is not guaranteed to propagate to existing subagents; `interactionMode` and `autoHandoff` live only in WhalePort memory.
+- `stop` takes `sessionId` and cancels the active root turn while keeping queued messages. It returns `accepted: true` when the host took the cancel, or `accepted: false` with `alreadyIdle: true` when the root turn was idle or unloaded (subagents or workflows still running are not cancelled either way). Both include the latest aggregated snapshot and never return `stopped: true`, so check `status` and `activeChildren`. A missing session returns HTTP 400; subagent and side sessions are rejected. Because queued messages are kept, a new turn may already have started after a cancel, so never resend `stop` blindly after a lost response.
+- `sessions` takes optional `cwd`, `query`, and `limit` and returns `{"sessions":[...]}` sorted by recent activity. It lists only top-level, unarchived sessions and never mounts agents or reads full events. Each item has `sessionId`, `title`, `cwd`, `running` (the host's root boolean, not the aggregated `status`), `updatedAt`, plus `interactionMode` / `autoHandoff` while held in memory and `permission` when the session is mounted. Use it to locate an original session after a lost receipt, context compaction, or when several tasks run; read details and errors with `status`.
+
+```json
+{"sessionId":"session-example","interactionMode":"desktop","autoHandoff":false}
+```
+
+```json
+{"sessionId":"session-example","accepted":true,"status":"running","activeChildren":[]}
+```
+
+```json
+{"sessions":[{"sessionId":"session-example","title":"[WPort][Codex][HTTP] Test review","cwd":"/absolute/project","running":true,"updatedAt":1797912000000,"interactionMode":"whaleport","autoHandoff":true,"permission":"read-only"}]}
+```
 
 ## Resolve pending interactions
 
@@ -116,29 +140,49 @@ Receipts contain `sessionId`, the locator, `source`, `kind`, `status` and `settl
 
 ## Receipts and states
 
-Below is a sample receipt with shortened IDs (`accepted` means the host received the task):
+Below is a sample receipt with shortened IDs (`accepted` means the host received the task; `profile` is the instance that actually took the request):
 
 ```json
 {
   "sessionId": "session-example",
   "requestId": "request-example",
   "status": "accepted",
-  "selection": {"provider": "demo", "model": "review", "reasoningEffort": "max"}
+  "selection": {"provider": "demo", "model": "review", "reasoningEffort": "max"},
+  "permission": "read-only",
+  "interactionMode": "whaleport",
+  "autoHandoff": true,
+  "profile": "desktop"
 }
 ```
 
-- Use `sessionId` for follow-ups and status checks; historical lookup by `requestId` is not supported.
-- Avoid sending new prompts or changing models in the same session while a task is running or waiting.
-- A snapshot includes `sessionId`, `status`, `cursor`, `activeChildren` (IDs), `occupiedSlots` (count), `workflows` (`id`, `owner`, `status`, `startedAt`), and `pending` (blocking interactions), plus optional `lastEventAt`, `reason`, and `reply` (`reasoningEffort` in `selection` may also be omitted).
+- Use `sessionId` for follow-ups and status checks; historical lookup by `requestId` is not supported. To reopen an original session, call `status` with the saved `profile` and `sessionId`; fall back to `sessions` only when the receipt is lost or several tasks run.
+- Avoid sending new prompts or changing models in the same session while a task is running or waiting; correct a running session with `configure` / `stop`.
+- A snapshot includes `sessionId`, `status`, `cursor`, `activeChildren` (IDs), `occupiedSlots` (count), `workflows` (`id`, `owner`, `status`, `startedAt`), and `pending` (blocking interactions), plus optional `lastEventAt`, `reason`, `reply` (`reasoningEffort` in `selection` may also be omitted), `permission`, `interactionMode`, `autoHandoff`, `error`, and `runtimeErrors`.
+- **Error passthrough**: When a turn ends with an error, `status` is `failed`, `reason` is `error`, and `error` carries the six host `LlmFailure` fields (`message` text, `code`, HTTP `status`, `providerRetryAfterMs`, `requestId`, `offloadImages`, each optional). While the host is still retrying, or when a subagent failed terminally but the root keeps running, the snapshot keeps the real `running` and adds a `runtimeErrors` array; each entry has the source `sessionId`, `rootSessionId`, `isSubagent`, `retrying`, and `error`, plus `retryId`, `retry`, `maxRetries`, `delayMs`, and `provider` while retrying. `wait` returns a not-yet-reported `runtimeErrors` entry at once instead of continuing to wait; the same error is reported once, `status` / `result` keep showing it, a substantive change is reported again, and any `turn/end` clears retry records.
+
+```json
+{"sessionId":"session-example","status":"failed","reason":"error","error":{"message":"Rate limit exceeded. Please retry after 30 seconds.","code":"RATE_LIMIT","status":429,"providerRetryAfterMs":30000}}
+```
+
+```json
+{"sessionId":"session-example","status":"failed","reason":"error","error":{"message":"You have exceeded your current usage quota. Your quota will reset at 20:00.","code":"QUOTA","status":429}}
+```
+
+```json
+{"sessionId":"session-example","status":"running","runtimeErrors":[{"sessionId":"session-example","rootSessionId":"session-example","isSubagent":false,"retrying":true,"retryId":"retry-7","retry":2,"maxRetries":5,"delayMs":4000,"error":{"message":"Rate limit exceeded. Please retry after 30 seconds.","code":"RATE_LIMIT","status":429,"providerRetryAfterMs":30000}}]}
+```
+
+The two 429 examples are a temporary rate limit (`providerRetryAfterMs` present, text asks for a short retry) and quota exhaustion (text says the quota is used up). Even if provider wording leaves `code` as `RATE_LIMIT` or `UNKNOWN`, trust the text and never conclude quota exhaustion from 429 alone. Once quota exhaustion is confirmed, tell the user the affected session, model, and state at once and ask what to do next, keeping the session. Until the user decides, do not retry, switch model, provider, or account, lower reasoning effort, dispatch again, or take over the work. While the host is still retrying, never `resume`; to pause, only `stop`; only when the user explicitly asks to continue with another model, `stop` first, confirm the session is reusable, then `resume`.
 
 | `status` | Meaning and next step |
 | --- | --- |
 | `running` | The main turn, queue, descendants, or workflows are active, or the cursor moved during the read. Call `wait`. |
-| `input-required` | Inspect `pendingDetails`, resolve by source and continue with `wait`. |
+| `running` with `runtimeErrors` | The host is still retrying or a subagent failed. Judge the cause from the error text before waiting again; never `resume` while the host is retrying. |
+| `input-required` | Inspect `pendingDetails`, resolve by source and continue with `wait`. Only an interaction returned by `wait` counts as claimed and stops the 60-second timer. |
 | `completed` | Task finished. Read the final text in `reply` and verify the outcome. |
-| `failed` | Check `reason` and DSH session history, including failed or killed workflows. |
+| `failed` | Check `reason`, `error` when present, and DSH session history, including failed or killed workflows. |
 | `unknown` | Final text or workflow outcome could not be confirmed; inspect that DSH instance first. |
-| `timeout` | Returns `sessionId` and `status`, optionally `permission` and `interactionMode`. Work continues. Call `wait` again with the same ID. |
+| `timeout` | Returns `sessionId` and `status`, optionally `permission`, `interactionMode`, and `autoHandoff`. Work continues. Call `wait` again with the same ID. |
 
 **`wait` behavior**:
 - Polls roughly once per second and returns immediately if input is needed. Set your HTTP client timeout higher than `timeoutMs`.

@@ -73,7 +73,7 @@
 
 配置完成并重启/重载客户端后，可以通过以下两步确认已经真正连上本机 DSH：
 
-1. 检查客户端的 MCP 工具列表，确认 `whaleport` 下出现了 `workspaces`、`models`、`permissions`、`respond`、`dispatch`、`resume`、`status`、`wait`、`result` 共 9 个工具。
+1. 检查客户端的 MCP 工具列表，确认 `whaleport` 下出现了 `workspaces`、`models`、`permissions`、`sessions`、`respond`、`dispatch`、`resume`、`configure`、`stop`、`status`、`wait`、`result` 共 12 个工具。
 2. 在对话里直接让 AI 帮你“查询一下 DSH 当前有哪些工作区和可用模型”。如果能正确返回列表（`stdio` 模式仅列出工具还不足以说明连上服务），就说明一切就绪。
 
 ## 工具参数参考（供开发调试）
@@ -104,7 +104,23 @@
 
 3. **读取结果或续用（`result` / `resume`）**：`result` 读取最新快照，需要追加新指令时才调用 `resume`。
 
-**权限与交互**。`permissions` 传 `{}` 列出预设，传 `sessionId` 查询当前权限。`dispatch` 和 `resume` 都接受 `permission`、`title`、`client` 和 `interactionMode`。显式标题关闭自动摘要。新建默认 `whaleport`，可指定 `desktop`，续用省略则保留内存中的路由。
+4. **定位、改配置或停止（`sessions` / `configure` / `stop`）**：回执丢失或并发多任务时用 `sessions` 定位原会话（不激活冷会话）；运行中用 `configure` 改权限、交互归属或自动转交（至少传一项）；用 `stop` 取消当前活跃回合。
+
+```json
+{"name":"sessions","arguments":{"query":"评审","limit":10}}
+```
+
+```json
+{"name":"configure","arguments":{"sessionId":"session-example","interactionMode":"whaleport","autoHandoff":false}}
+```
+
+```json
+{"name":"stop","arguments":{"sessionId":"session-example"}}
+```
+
+`configure` 先应用权限，失败则立即终止且不改交互模式、不改自动转交、不转交挂起项；切到 `desktop` 会把该会话下全部 WhalePort 挂起项一次性转交当前实例的 DSH 界面并返回 `handedOffCount`；改权限不会自动放行已挂起的请求，之后请重新查看 `pendingDetails`（若挂起的是 PTC `run_code` 工具审批，DSH 宿主切换沙箱模式时可能直接中止原工具调用）。`stop` 返回 `accepted: true`，或根回合已空闲/已卸载时返回 `accepted: false` 与 `alreadyIdle: true`，两者都附带最新快照，子代理或 Workflow 仍在运行时不会被取消。
+
+**权限与交互**。`permissions` 传 `{}` 列出预设，传 `sessionId` 查询当前权限。`dispatch` 和 `resume` 都接受 `permission`、`title`、`client`、`interactionMode` 和 `autoHandoff`。显式标题关闭自动摘要。新建默认 `whaleport`，可指定 `desktop`，续用省略则保留内存中的路由（插件重载后丢失）。`autoHandoff` 控制 `whaleport` 模式下无人领取的交互是否在 60 秒后自动转交界面：新建默认 `true`，`resume` 和 `configure` 省略保留旧值；只有 `wait` 返回该交互才停止计时，`status`、`result`、`sessions` 保持只读。派发与续用回执带实际接收请求的实例 `profile`，重开原会话时按 `profile` + `sessionId` 查 `status`。
 
 先检查 `isError`。`content[0].text` 在失败时为错误文本，成功时为 JSON 字符串。提交中断先核实投递情况。遇到 `input-required`，检查 `pendingDetails` 的来源和授权。下例把一项 WhalePort 请求转交该实例的 DSH 界面。
 
@@ -112,4 +128,6 @@
 {"name":"respond","arguments":{"sessionId":"session-example","interactionId":"interaction-example","handoffToDesktop":true}}
 ```
 
-`continued` 用 `callId` 回答。来源为 `desktop` 时，请在该实例的 DSH 界面中处理。处理后继续 `wait`。完整参数和回执见 [HTTP API 手册](HTTP-API.md)。
+`continued` 用 `callId` 回答。来源为 `desktop` 时，请在该实例的 DSH 界面中处理。处理后继续 `wait`。
+
+**错误透传**。`status`、`wait`、`result` 原样透传 DSH 的错误原文与字段：回合终态失败放在 `error`（`message`、`code`、HTTP `status`、`providerRetryAfterMs`、`requestId`、`offloadImages`）；宿主仍在重试或子代理失败而根回合继续运行时，快照保持真实 `running` 并附带 `runtimeErrors`（含来源 `sessionId`、`isSubagent`、`retrying` 等），`wait` 遇到未通知过的错误会立即返回。不要仅凭 429 认定额度耗尽，要结合原文判断；确认后告知受影响的会话、模型和状态并询问下一步，保留原会话，未经用户决定不重试、不切模型/供应商/账户、不降推理强度、不重新派发或自行接管。宿主仍在重试时不可直接 `resume`；用户要暂停只 `stop`；仅当用户明确要求切换模型继续时，先 `stop` 确认可续用再 `resume`。MCP 单次 `wait` 上限 30 分钟（`timeoutMs` 最大 `1800000`）。完整参数和回执见 [HTTP API 手册](HTTP-API.md)。

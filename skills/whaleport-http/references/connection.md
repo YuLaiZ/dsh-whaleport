@@ -47,12 +47,28 @@ print(call("models"))
 
 If model selection or submission fails after session creation, DSH may retain an empty session. Check the session ID in the error before retrying. If the connection file is damaged, start the service in Settings to rebuild it, then update clients with the new token.
 
-On HTTP 200 check the operation status or provider-level error. Error responses look like `{"error":"…"}`. For 400 check the operation, arguments, body size, session and host error. For 401 reload the rotated token. For 403 use the exact `127.0.0.1:port` Host and omit Origin. For 405 use POST. Check the active address on connection failure. If delivery is uncertain, inspect DSH before sending again.
+On HTTP 200 check the operation status, a non-empty `runtimeErrors`, or the provider-level `error` field. Error responses look like `{"error":"…"}`. For 400 check the operation, arguments, body size, session and host error; a `configure` body without `permission`, `interactionMode` or `autoHandoff`, a missing session on `stop`, or a subagent ID are all rejected this way before anything changes. For 401 reload the rotated token. For 403 use the exact `127.0.0.1:port` Host and omit Origin. For 405 use POST. Check the active address on connection failure. If delivery is uncertain, inspect DSH before sending again.
+
+## Session issues
+
+- **Session not listed.** `sessions` only returns top-level, unarchived sessions and filters by exact workspace path. Drop `cwd` or `query`, raise `limit`, or check the receipt `profile`: another connection file holds the session.
+- **`stop` did not stop everything.** `accepted: false` with `alreadyIdle: true` means the root turn was idle or unloaded. Read `status` and `activeChildren` in the returned snapshot; subagents or workflows may still run and are not cancelled by `stop`. Because queued messages are kept, never resend `stop` blindly after a lost response.
+- **`configure` failed.** An invalid or unavailable preset is rejected before anything changes. If the permission step fails, the interaction mode, `autoHandoff`, and pending items are untouched. `interactionMode` and `autoHandoff` reset after a plugin reload; `permission` persists with the DSH session.
+- **Wait cut short.** A single `wait` accepts at most 1800000 ms and the HTTP client timeout must exceed `timeoutMs`. Send `wait` again on the same session for longer runs.
+
+## Errors and retries
+
+- **HTTP 429 inside `error`.** Read `error.message`, `code`, `status` and `providerRetryAfterMs`. A short retry hint is a temporary limit; a quota message is exhaustion even when the code says `RATE_LIMIT` or `UNKNOWN`. If the text is missing, say the cause is unknown. This is the provider status passed through by DSH, not the status of the WhalePort response, which is still 200.
+- **`retrying: true` in `runtimeErrors`.** The host is still retrying; the status stays `running`. Do not `resume`. To pause, `stop` and keep the session. Only an explicit request to continue with another model justifies `stop`, confirm, then `resume`.
+- **Same error repeated.** `wait` reports an unchanged error once and then keeps waiting; `status` and `result` keep showing it. A changed message, code or status is reported again. Any `turn/end` clears retry records.
+- **Subagent failed, root still running.** `runtimeErrors` carries `isSubagent: true` and the child `sessionId` with `retrying: false`. Report it; do not treat the run as successful.
+
 
 ## Interaction troubleshooting
 
 - If `permissions` cannot confirm the required preset, stop. Check `permission` on the receipt, `titleTruncated` for prefix space.
 - When the host enables the Client prefix, pass your own short `client` name (e.g. `Codex` or `Claude`) on every `dispatch` and on `resume` with `title`. You can omit it on `resume` without a title. If WhalePort reports `Client name is required`, add your own short name via `client` and retry the same request through the same channel.
 - For concurrent submissions or a busy session, inspect `status` before retrying. For an unknown or settled interaction (troubleshooting label `UNKNOWN_OR_SETTLED`, not a wire error code), refresh `pendingDetails`. The service reports “Interaction not found in this session or already settled.” Another responder may have won. Never replay a stale `respond` or guess between ambiguous continued calls.
+- **Approval handed off unexpectedly.** An unclaimed interaction moves to the DSH interface after 60 seconds when `autoHandoff` is on. `status`, `result` and `sessions` never claim it; only `wait` does. Call `wait` once before asking the user, or pass `autoHandoff: false` when the user says only you may handle interactions.
 - Check `interactionMode` after a reload. The DSH interface may own an item after handoff or without interception. For `answerableRemotely: false`, ask the user to resolve it in the DSH interface for this instance and then `wait`.
 - If an older bridge also intercepts approvals, check which handler owns the request. Avoid competing responders. Ask the user to choose one handler before a fresh run. Leave existing sessions and plugins intact.

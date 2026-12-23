@@ -21,8 +21,8 @@ Three companion Agent Skills teach your other AI assistants how to boss Whale-ch
 ## Highlights
 
 - **One whale, several jobs.** One assistant can send several jobs in parallel, or multiple assistants can put Whale-chan to work at the same time. Each task gets its own top-level DSH session, so you can track progress, handle approvals, and collect results separately. Whale-chan waits for subagents and background workflows to finish before handing in the result. It can even use the CLI to call in a helper.
-- **Three ways in, nine operations.** Use the CLI, MCP (stdio or Streamable HTTP), and the local HTTP API side by side. Each lets you list workspaces, models, and permissions, dispatch and resume tasks, answer approvals and questions, check progress, wait, and fetch results. For longer jobs, wait in intervals of up to 30 minutes each.
-- **Your job, your ground rules.** Pick a permission preset such as `read-only` or `workspace-write` for each session without changing the default for chats you start manually. WhalePort handles approvals and questions by default and lets you preview tool arguments before approving. You can hand control back to that DSH instance’s interface at any time. The handoff is one-way. Stopping WhalePort returns pending requests to DSH while tasks keep running.
+- **Three ways in, twelve operations.** Use the CLI, MCP (stdio or Streamable HTTP), and the local HTTP API side by side. Each lets you list workspaces, models, permissions, and sessions, dispatch and resume tasks, change settings at runtime, stop a turn, answer approvals and questions, check progress, wait, and fetch results. For longer jobs, wait in slices: HTTP and MCP cap each request at 30 minutes, while the CLI waits up to 24 hours or uses `--until-done`.
+- **Your job, your ground rules.** Pick a permission preset such as `read-only` or `workspace-write` for each session without changing the default for chats you start manually. WhalePort handles approvals and questions by default and lets you preview tool arguments before approving. You can hand control back to that DSH instance’s interface at any time; an unclaimed request also hands off after 60 seconds (switchable per session), and host error text and fields pass through unchanged. The handoff is one-way. Stopping WhalePort returns pending requests to DSH while tasks keep running.
 - **Who sent this one?** Combine title tags in the fixed order `WPort → Client → Method`, as in `[WPort][Codex][CLI] Check logs`. Leave the title blank and WhalePort adds the tags once DSH generates a summary. With Client selected, WhalePort checks for a short `client` name before creating a session so a missing name won’t leave an empty chat behind.
 - **Teach an AI to fish.** Install the managed CLI and the three Skills (`whaleport-cli`, `whaleport-mcp`, and `whaleport-http`) individually in Settings, or click “Copy instructions for AI” to have your assistant do it. The CLI uses DSH’s own Node.js runtime. All three Skills default to read-only dispatch and follow a three-tier approval policy.
 
@@ -106,16 +106,19 @@ TASK
 
 *(If the **Client** title prefix is enabled in Settings, also pass `--client <name>` on `dispatch` or on `resume` with `--title`.)*
 
-Grab the returned `sessionId` and plug it in for `SESSION` below to check progress, wait for completion, read the reply, or keep the thread going:
+Grab the returned `sessionId` and `profile` and plug the ID in for `SESSION` below to check progress, wait for completion, read the reply, keep the thread going, or change settings and stop mid-run:
 
 ```sh
 whaleport status SESSION
 whaleport wait SESSION --timeout-ms 60000
 whaleport result SESSION
 whaleport resume SESSION --permission read-only --prompt 'Review the latest changes.' --wait
+whaleport sessions --limit 10
+whaleport configure SESSION --interaction-mode desktop
+whaleport stop SESSION
 ```
 
-`dispatch` and `resume` return as soon as the job is queued. Add `--wait` to print the receipt on `stderr` and the final result on `stdout`. A wait timeout never cancels the background run—just call `wait` again with the same `sessionId`.
+`dispatch` and `resume` return as soon as the job is queued. Add `--wait` to print the receipt on `stderr` and the final result on `stdout`. A wait timeout never cancels the background run—just call `wait` again with the same `sessionId`. For multi-hour jobs, pass `--timeout-ms` up to 24 hours or `--until-done` (HTTP and MCP still cap each request at 30 minutes).
 
 <details>
 <summary>Expand to view a live background dispatch session ([WPort] prefix & read-only mode)</summary>
@@ -130,7 +133,8 @@ whaleport resume SESSION --permission read-only --prompt 'Review the latest chan
 
 - **Permissions**: List presets with `permissions`, or pass a session ID to check its active preset. When `permission` is omitted, new sessions inherit DSH's current presets and permissions. All three Skills default to `read-only` and reserve `workspace-write` for explicitly authorized edits.
 - **Title prefixes**: **Title prefix** starts with **WPort** selected and lets you combine `WPort → Client → Method`; clearing the last tag turns prefixes off and restores your selection when re-enabled. Explicit `title` values allow up to 80 UTF-8 bytes including the prefix.
-- **Approvals & questions**: `dispatch` defaults to `interactionMode: whaleport` (or pass `desktop`). On `input-required`, inspect `pendingDetails` and verify authorization before calling `respond` to decide or hand off to the DSH interface for that instance. Non-blocking `continued` background questions never block reading completed replies or resuming an idle session.
+- **Approvals & questions**: `dispatch` defaults to `interactionMode: whaleport` (or pass `desktop`). On `input-required`, inspect `pendingDetails` and verify authorization before calling `respond` to decide or hand off to the DSH interface for that instance. Non-blocking `continued` background questions never block reading completed replies or resuming an idle session. In `whaleport` mode an unclaimed request hands off to the interface after 60 seconds (disable with `--no-auto-handoff` / `autoHandoff: false`); only `wait` claims it and stops the timer, while `status`, `result`, and `sessions` stay read-only.
+- **Runtime control & error passthrough**: Use `configure` to change permission, routing, or auto-handoff while a session runs, `stop` to cancel the active turn, and `sessions` to list top-level sessions lightly. DSH error text plus `code`, HTTP `status`, `providerRetryAfterMs`, and related fields pass through unchanged (terminal failures in `error`, runtime retries and subagent failures in `runtimeErrors`), so the caller judges the cause from the original text.
 - **MCP & HTTP API**: Under **MCP**, use stdio with **Copy instructions for AI** or **Copy configuration**, or switch to Streamable HTTP to copy a ready-to-paste config with the live URL and token; for HTTP API, send JSON `POST` requests with a Bearer Token to `/v1/<operation>`.
 
 ## Guides

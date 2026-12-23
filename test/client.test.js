@@ -673,6 +673,12 @@ test('接入方式切换保留端口草稿和 MCP 传输方式，HTTP API 独立
   scope = '[role=tabpanel]'
   const panel = document.querySelector(scope)
   assert.match(panel.textContent, /17431\/v1.*Bearer.*调用示例.*curl -X POST.*接口列表.*dispatch.*HTTP API Skill/s)
+  assert.deepEqual([...panel.querySelectorAll('.wp-api-doc code')].map((c) => c.textContent), [
+    'workspaces', 'models', 'permissions', 'sessions', 'dispatch', 'resume', 'configure', 'stop',
+    'respond', 'status', 'wait', 'result',
+  ])
+  assert.match(panel.querySelector('.wp-api-doc').textContent, /\[autoHandoff\].*\[autoHandoff\].*单次最长 30 分钟/s)
+  assert.match(panel.textContent, /configure 至少传一项/)
   assert.ok(!panel.textContent.includes(secret))
   assert.equal(document.querySelector('input[type=number]').value, '18881')
   await click('复制地址')
@@ -697,6 +703,9 @@ test('接入方式切换保留端口草稿和 MCP 传输方式，HTTP API 独立
   await switchTab('http')
   await language('en')
   assertEnglishPage()
+  const englishApiDoc = document.querySelector('[role=tabpanel] .wp-api-doc').textContent
+  assert.match(englishApiDoc, /\[autoHandoff\].*\[autoHandoff\].*up to 30 minutes per request/s)
+  assert.match(document.querySelector('[role=tabpanel]').textContent, /configure requires at least one/)
   await click('Uninstall')
   await click('Confirm uninstall')
   assert.equal(state.links[3].state, 'missing')

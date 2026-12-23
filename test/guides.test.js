@@ -40,6 +40,33 @@ test('三套 Skill 各自包含全部引用，HTTP 和 MCP 参数示例符合工
   }
 })
 
+test('双语指南同步 12 个操作、运行态控制、自动转交与错误透传', () => {
+  const names = tools.map((t) => t.name)
+  assert.equal(names.length, 12)
+  for (const suffix of ['.md', '.en.md']) {
+    const zh = suffix === '.md'
+    const readme = read('README' + suffix)
+    assert.match(readme, zh ? /12 个核心操作/ : /twelve operations/)
+    assert.doesNotMatch(readme, /9 个核心操作|nine operations/)
+    for (const name of names) assert.ok(readme.includes(name), 'README' + suffix + ' ' + name)
+    for (const term of ['autoHandoff', '--until-done', 'runtimeErrors', 'providerRetryAfterMs', 'profile', zh ? '60 秒' : '60 seconds'])
+      assert.ok(readme.includes(term), 'README' + suffix + ' ' + term)
+    for (const file of ['docs/CLI', 'docs/HTTP-API', 'docs/MCP']) {
+      const guide = read(file + suffix)
+      for (const name of names) assert.ok(guide.includes(name), file + suffix + ' ' + name)
+      for (const term of ['autoHandoff', 'runtimeErrors', 'providerRetryAfterMs', 'alreadyIdle', 'handedOffCount', 'profile'])
+        assert.ok(guide.includes(term), file + suffix + ' ' + term)
+      assert.doesNotMatch(guide, zh ? /九个操作|共 9 个工具/ : /Nine operations|nine tools/)
+    }
+    const cli = read('docs/CLI' + suffix)
+    for (const term of ['--auto-handoff', '--no-auto-handoff', '--until-done', zh ? '86400000' : '86,400,000'])
+      assert.ok(cli.includes(term), 'docs/CLI' + suffix + ' ' + term)
+    const http = read('docs/HTTP-API' + suffix)
+    for (const term of ['message', 'code', 'status', 'providerRetryAfterMs', 'requestId', 'offloadImages'])
+      assert.ok(http.includes(term), 'docs/HTTP-API' + suffix + ' error.' + term)
+  }
+})
+
 test('帮助、双语指南和三套 Skill 说明多实例选择', () => {
   const help = execFileSync(process.execPath, ['bin/whaleport.mjs', '--help'], { encoding: 'utf8' })
   assert.match(help, /--profile <name>/)

@@ -64,12 +64,15 @@ whaleport [--profile NAME] <command> [options]
 whaleport workspaces
 whaleport models [--provider ID]
 whaleport permissions [SESSION]
+whaleport sessions [--cwd DIR] [--query TEXT] [--limit N]
 whaleport respond SESSION (--interaction-id ID | --call-id ID) ACTION
-whaleport dispatch --model PROVIDER/MODEL [--cwd DIR] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--prompt TEXT] [--wait [--timeout-ms MS]]
-whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--prompt TEXT] [--wait [--timeout-ms MS]]
+whaleport dispatch --model PROVIDER/MODEL [--cwd DIR] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
+whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
+whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff]
+whaleport stop SESSION
 whaleport status SESSION
 whaleport result SESSION
-whaleport wait SESSION [--timeout-ms MS]
+whaleport wait SESSION [--timeout-ms MS | --until-done]
 whaleport install cli|whaleport-cli|whaleport-mcp|whaleport-http
 whaleport mcp [--profile NAME]
 ```
@@ -77,7 +80,8 @@ whaleport mcp [--profile NAME]
 - `--cwd` 默认为当前目录，相对路径会自动转为绝对路径，须恰好匹配已登记的工作区根目录（不会自动向上查找父目录）。
 - 省略 `--prompt` 时，可通过管道或 here-document 传入 UTF-8 任务文本。
 - `resume` 不传 `--model` 时沿用原会话的模型选择。
-- `--timeout-ms` 取值范围为 `1` 至 `1800000` 毫秒，默认 `30000` 毫秒。这是一次等待的总预算。CLI 每次最多等待 240 秒，单段超时且仍有剩余预算时会自动继续等待同一会话。
+- `--timeout-ms` 取值范围为 `1` 至 `86400000` 毫秒（最长 24 小时），默认 `30000` 毫秒。这是一次等待的总预算，适用于 `wait`、`dispatch --wait` 和 `resume --wait`。CLI 每次最多等待 240 秒，单段超时且仍有剩余预算时会自动继续等待同一会话；HTTP 和 MCP 的单次请求上限仍为 30 分钟。
+- `--until-done` 不限时长，一直等到会话收工、需要交互或出现需关注的错误；与 `--timeout-ms` 互斥，且需要配合 `wait`、`dispatch --wait` 或 `resume --wait`。
 - `install` 每次安装一个组件；若已有符合来源的 Skill 链接会自动复用，遇到路径冲突则保留原文件不动。
 - `mcp` 用于启动 [MCP stdio 服务](MCP.md#stdio)；如果移动过 DSH 或插件目录，请重新复制一次客户端配置。
 
@@ -88,7 +92,9 @@ whaleport mcp [--profile NAME]
 - `--permission PRESET` 取自 `permissions` 的 `options[].value`，不能写入 `custom`。省略时由宿主管理。用 `whaleport permissions SESSION` 检查 `current.preset`。
 - `--title TEXT` 固定标题并关闭自动摘要，回执含 `title`、`titleTruncated`。标题前缀默认加 `[WPort]`，可多选，顺序固定为「WPort → 客户端 → 接入方式」。全选并传入 `--client Codex` 时显示 `[WPort][Codex][CLI]`。含前缀最多 80 个 UTF-8 字节。
 - 开启标题前缀并勾选「客户端」时，`dispatch` 和显式传入 `--title` 的 `resume` 必须提供客户端短名 `--client`。普通 `resume` 无需提供。
-- `--interaction-mode whaleport|desktop` 控制后续交互。新建默认 `whaleport`，续用时省略会保留当前内存中的路由。
+- `--interaction-mode whaleport|desktop` 控制后续交互。新建默认 `whaleport`，续用时省略会保留当前内存中的路由（插件重载后丢失，需重新指定）。
+- `--auto-handoff | --no-auto-handoff` 控制无人领取的交互是否在 60 秒后自动转交当前实例的 DSH 界面。新建 `whaleport` 会话默认开启；`resume` 和 `configure` 省略时保留旧值，显式传入则覆盖。只有 `wait` 返回该交互才会停止计时，`status`、`result`、`sessions` 保持只读。用户要求只能由主 Agent 处理时传 `--no-auto-handoff`。
+- 回执附带实际接收请求的实例 `profile`（以及 `interactionMode`、`autoHandoff`、`permission`），重开原会话时按 `profile` + `sessionId` 查 `status`。
 
 遇到 `input-required`，从 `pendingDetails` 读取来源，使用顶层会话 ID。`whaleport` 用 `--interaction-id`，`continued` 仅能用 `--call-id` 回答。来源为 `desktop` 时，请在该实例的 DSH 界面中处理。核对 `toolName` 与 `toolArgumentsPreview` 后仅执行已授权的动作。下列命令分别对应不同请求，每次只选一种。
 
@@ -105,6 +111,23 @@ JSON
 
 工具审批用 `--decision allow-once|reject|cancel`。单项计划或权限题可用 `--approve` 或 `--reject-plan`，只有拒绝计划时可加 `--feedback`。`--cancel` 取消阻塞提问。`--answers-json` 接收答案数组，`--stdin` 接收覆盖同名参数的 JSON 对象，会话 ID 不得冲突。核对 `settled` 后继续 `wait`。
 
+## 运行态控制与会话发现
+
+- `whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff]`：运行中修改顶层会话的权限、交互归属或自动转交，至少传一项。先应用权限，失败则立即终止，不改交互模式、不改自动转交、不转交挂起项。切到 `desktop` 会把该会话下 WhalePort 持有的全部挂起项一次性转交当前实例的 DSH 界面（不受 `autoHandoff` 限制），回执含 `handedOffCount`；切回 `whaleport` 只接管后续新交互。改权限不会自动放行已挂起的请求，之后请重新查看 `pendingDetails`（若挂起的是 PTC `run_code` 工具审批，DSH 宿主切换沙箱模式时可能直接中止原工具调用）。`permission` 随 DSH 会话持久化；`interactionMode` 与 `autoHandoff` 仅存于 WhalePort 内存，插件重载后重置。
+- `whaleport stop SESSION`：取消当前活跃的根回合，保留排队消息。宿主接收取消时返回 `accepted: true`；根回合已空闲或已卸载时返回 `accepted: false` 与 `alreadyIdle: true`（即使子代理或 Workflow 仍在运行，`stop` 也不会取消它们）。两者都附带最新聚合快照，请结合 `status` 与 `activeChildren` 判断是否真正停下。会话不存在会报错；子会话与侧会话 ID 不支持。由于排队消息被保留，取消后可能已开始新回合，回执丢失时不要盲目重发 `stop`。
+- `whaleport sessions [--cwd DIR] [--query TEXT] [--limit N]`：按最近活动列出一个实例下的顶层会话，不激活冷会话。`--cwd` 须等于会话工作区的绝对路径，`--query` 对标题做大小写不敏感匹配，`--limit` 为 `1` 至 `100`（默认 `20`）。每项含 `sessionId`、`title`、`cwd`、`running`（宿主的根回合布尔值，不等于聚合 `status`）、`updatedAt`，以及内存中尚存的 `interactionMode` / `autoHandoff` 和已挂载会话的 `permission`。子代理、侧会话和已归档会话被排除。
+
+```sh
+whaleport sessions --cwd "$PWD" --query 评审 --limit 10
+whaleport configure "$sid" --interaction-mode whaleport --no-auto-handoff
+whaleport configure "$sid" --permission workspace-write
+whaleport stop "$sid"
+```
+
+## 错误与重试期
+
+`status`、`wait`、`result` 会原样透传 DSH 的错误原文与字段：回合终态失败放在 `error`（`message`、`code`、`status`、`providerRetryAfterMs`、`requestId`、`offloadImages`，均可选）；宿主仍在重试或子代理失败而根回合继续运行时放在 `runtimeErrors` 数组（含 `sessionId`、`isSubagent`、`retrying`，重试中另有 `retryId`、`retry`、`maxRetries`、`delayMs`、`provider`）。不要仅凭 HTTP 429 判定额度耗尽，要结合原文判断。确认额度耗尽时立即告知用户受影响的会话、模型和状态并询问下一步，保留原会话；未经用户决定不重试、不切换模型/供应商/账户、不降推理强度、不重新派发或自行接管。宿主仍在重试（`retrying: true`）时不可直接 `resume`；用户要暂停只 `stop`；仅当用户明确要求切换模型继续时，先 `stop` 确认可续用再 `resume`。
+
 ## 脚本退出码说明
 
 所有接口命令都向 `stdout` 输出 JSON。`dispatch` 和 `resume` 默认异步返回回执；加 `--wait` 时会先向 `stderr` 输出接收回执，待结束后向 `stdout` 输出等待结果。返回字段详见 [HTTP API 手册](HTTP-API.md)。
@@ -113,7 +136,7 @@ JSON
 | --- | --- |
 | `0` | 调用成功。仍需读取返回 JSON 中的 `status`（`accepted`、`running`、`completed` 等均返回 `0`）。 |
 | `1` | 参数错误、服务未启动或连接失败，请查看 `stderr`。若提交期间断连，先去 DSH 核实任务是否已创建。 |
-| `2` | `status`、`result`、`wait` 或 `--wait` 返回以下四种状态之一时，从 `stdout` 读取 `status`（`failed`、`unknown`、`timeout` 或 `input-required`）按需处理。 |
+| `2` | `status`、`result`、`wait`、`--wait`（以及 `stop`、`configure` 返回的快照）的 JSON 中 `status` 为 `failed`、`unknown`、`timeout` 或 `input-required`，或 `runtimeErrors` 非空（不论 `status` 为何，例如根回合 `completed` 但子代理失败）时，从 `stdout` 读取 `status` 与错误字段按需处理。 |
 
 ## 安装路径与平台说明
 

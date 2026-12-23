@@ -11,13 +11,15 @@ Settings pins MCP stdio to the current instance. Without `--profile`, stdio sele
 
 ## Before sending
 
-Check `permissions` and the target workspace. Explicitly set `permission` to `read-only` for analysis, review, troubleshooting, lookup, and whenever permissions are unspecified. Use `workspace-write` only for explicitly authorized workspace edits or write-producing builds and tests. Never use `danger-full-access` without the user's explicit written authorization. Stop if the required preset is unavailable. Recheck on `resume`.
+**Judge permissions in three steps.** Paths outside the workspace, `/tmp`, Docker, local services, system commands, isolated cross-directory environments and global installs are clues that trigger an evaluation, not proof that `danger-full-access` is needed. Check `permissions` and the target workspace, then: ① if the current preset covers the task, dispatch with the lowest sufficient preset (`read-only` for analysis, review, troubleshooting, lookup and unspecified cases; `workspace-write` only for explicitly authorized workspace edits or write-producing builds and tests); ② if extra approvals may be needed and each can be approved item by item, keep the lowest preset and name who approves, without promising an unattended run; ③ if the task clearly exceeds the preset or must run unattended, use the higher preset only under the user's explicit written authorization, otherwise list the restricted actions and ask first. Stop if the required preset is unavailable. Never silently downgrade and send anyway.
+
+**Separate who waits from who approves.** Follow the user's stated approval owner first. When the user wants you to follow up on results, default to `interactionMode: "whaleport"`. When the user wants a dispatch without waiting, default to `desktop` (the DSH interface for this instance) and tell the user. Re-evaluate `permission`, `interactionMode` and `autoHandoff` on every `dispatch` and `resume`: an omitted `interactionMode` on `resume` keeps the in-memory route, which is lost after a reload. Check each receipt against the request, including the actual `profile`.
+
+**Auto-handoff after 60 seconds.** New `whaleport` sessions hand an unclaimed interaction to the DSH interface for this instance after 60 seconds, and only a `wait` that returns that interaction stops the timer. `status`, `result` and `sessions` stay read-only: they neither claim nor cancel it. If `status` shows an approval you must keep while asking the user, call `wait` once to claim it, then ask. Pass `autoHandoff: false` only when the user says only you may handle interactions.
 
 Give each `dispatch` a short `title` (about 20 Chinese characters or fewer, within 80 UTF-8 bytes including the prefix). This pins it and disables DSH automatic summaries. With prefixes enabled, WhalePort can add the prefix after DSH generates an omitted title.
 
 When the host enables the Client prefix, pass your own short `client` name (e.g. `Codex` or `Claude`) on every `dispatch` and on `resume` with `title`. You can omit it on `resume` without a title. If WhalePort reports `Client name is required`, add your own short name via `client` and retry the same request through the same channel.
-
-`dispatch` defaults to `interactionMode: "whaleport"`. Choose `desktop` to handle requests in the DSH interface for this instance. Omission on `resume` keeps the in-memory route.
 
 ## Decide each `input-required` item
 
@@ -33,7 +35,7 @@ For tool approvals verify `toolName` and `toolArgumentsPreview` against the actu
 
 ## Quick start
 
-Use the tools registered under `whaleport` in the current client. The client may prefix their names. Both transports expose the same nine tools. The MCP client does not need the CLI to be installed.
+Use the tools registered under `whaleport` in the current client. The client may prefix their names. Both transports expose the same twelve tools. The MCP client does not need the CLI to be installed.
 
 1. Call `workspaces` with `{}` and select the registered root for the requested project.
 2. Call `models` with `{}` (or a filter such as `{"provider":"zai-coding-cn"}`) and `permissions` with `{}`. Verify the exact route, supported effort, and permission preset. Stop if any requested value is unavailable.
@@ -50,33 +52,50 @@ Use the tools registered under `whaleport` in the current client. The client may
 }
 ```
 
-4. Check `isError`. On success, read the JSON in the text content and keep `sessionId`. Substitute it for `SESSION` below.
+4. Check `isError`. On success, read the JSON in the text content and keep `sessionId` and `profile`. Substitute the ID for `SESSION` below.
 
 | Tool | Arguments | Purpose |
 | --- | --- | --- |
+| `sessions` | `{"limit":10}` | List recent top-level sessions without activating cold ones. |
+| `configure` | `{"sessionId":"SESSION","interactionMode":"whaleport","autoHandoff":false}` | Change permission, routing or auto-handoff at runtime. |
+| `stop` | `{"sessionId":"SESSION"}` | Cancel the active turn and return the latest snapshot. |
 | `respond` | `{"sessionId":"SESSION","interactionId":"ID","handoffToDesktop":true}` | Transfer a pending request to the DSH interface for this instance. |
-| `status` | `{"sessionId":"SESSION"}` | Check current activity and pending input. |
-| `wait` | `{"sessionId":"SESSION","timeoutMs":30000}` | Wait for the turn, descendants, and workflows. |
+| `status` | `{"sessionId":"SESSION"}` | Check current activity, pending input and runtime errors. |
+| `wait` | `{"sessionId":"SESSION","timeoutMs":30000}` | Wait for the turn, descendants, and workflows, or until a runtime error needs attention. |
 | `result` | `{"sessionId":"SESSION"}` | Read the latest snapshot and reply. |
 | `resume` | `{"sessionId":"SESSION","permission":"read-only","prompt":"Review the updated candidate."}` | Send a new instruction while retaining context. |
 
-Keep each wait budget shorter than the client's tool deadline. After `resume`, call `wait` separately if the user wants the result.
+Keep each wait budget shorter than the client's tool deadline; a single request accepts at most 1800000 ms. After `resume`, call `wait` separately if the user wants the result.
+
+## Handle errors and quota exhaustion
+
+On `error` or a non-empty `runtimeErrors`, judge the real cause from the message text, `code`, HTTP `status` and `providerRetryAfterMs`. HTTP 429 alone does not prove quota exhaustion. Once it is confirmed, tell the user the affected session, model and state and ask what to do next. Keep the session. Until the user decides, do not retry, switch model, provider or account, lower reasoning effort, dispatch again or take over the remaining work. While the host is still retrying (`retrying: true`), never `resume`; to pause, only `stop`. Only when the user explicitly asks to continue with another model, `stop` first, confirm the session is reusable, then `resume`.
+
+## Recover the original session
+
+Save each receipt: `sessionId`, actual `profile`, model, effort, permission, `interactionMode` and `autoHandoff`. After a restart or context compaction, call `status` on the same server with the saved `sessionId` first; use `sessions` only when the receipt is lost or several tasks run. Distinguish "take a look" (read-only `status` / `result`: no listening, no `configure`, no change of approval owner) from "keep following up" (`configure` and `wait` as needed; `resume` only when the session is idle or failed and the user asks). Never send a duplicate `dispatch` or `resume`.
+
+## Control a running session
+
+Correct a running session with `configure` (`permission`, `interactionMode`, `autoHandoff`) or `stop`. Each `wait` is limited to 30 minutes per request (`timeoutMs` up to 1800000); wait again on the same session.
 
 ## Decide what to do next
 
 | Status | Action |
 | --- | --- |
-| `accepted` | Save `sessionId` and check `selection`. The task may still be running. |
+| `accepted` | Save `sessionId` and `profile`, check `selection` and `autoHandoff`. The task may still be running. |
 | `running` | Wait if the user needs the result. Otherwise continue independent work. |
+| `running` with `runtimeErrors` | The host is retrying or a subagent failed. Apply the error rule above before waiting again. |
 | `input-required` | Apply the three rules above to each blocking item in `pendingDetails`. |
 | `timeout` | The wait ended. The task may continue. Wait again with the same ID. |
 | `completed` | Check `reply` against the actual task before reporting success. |
-| `failed` or `unknown` | Inspect `reason` and the session. Report uncertainty or failure. Avoid automatic resubmission. |
+| `failed` with `error` | Inspect `error` (`message`, `code`, `status`, `providerRetryAfterMs`, `requestId`, `offloadImages`) and apply the error rule above. |
+| `failed` or `unknown` without `error` | Inspect `reason` and the session. Report uncertainty or failure. Avoid automatic resubmission. |
 
-Use `dispatch` for a new independent task. Use `resume` only to add an instruction to an existing idle conversation. A lost receipt calls for checking that DSH instance before sending anything again.
+Use `dispatch` for a new independent task. Use `resume` only to add an instruction to an existing idle conversation. A lost receipt calls for `status` or `sessions` on that server before sending anything again.
 
 ## References
 
-- [Tool arguments and response fields](references/tools.md) covers all nine calls and the MCP result envelope.
-- [Session workflows](references/session-workflows.md) covers parallel tasks, follow-ups, self-delegation, and recovery.
-- [Troubleshooting](references/troubleshooting.md) covers transport, authentication, and task errors.
+- [Tool arguments and response fields](references/tools.md) covers all twelve calls, `autoHandoff`, receipts with `profile`, error fields, and the MCP result envelope.
+- [Session workflows](references/session-workflows.md) covers parallel tasks, follow-ups, original-session recovery, and the retry-period action table.
+- [Troubleshooting](references/troubleshooting.md) covers transport, authentication, task errors, and retries.
