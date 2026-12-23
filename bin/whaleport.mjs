@@ -69,7 +69,7 @@ async function main(argv) {
   let profile
   const valueOptions = new Set([
     '--cwd', '--provider', '--model', '--effort', '--prompt', '--permission', '--title', '--client', '--timeout-ms',
-    '--query', '--limit',
+    '--query', '--limit', '--agent', '--since-cursor',
     '--interaction-mode', '--interaction-id', '--call-id', '--decision', '--feedback', '--custom', '--answers-json', '--selected',
   ])
   for (let i = 0; i < argv.length && argv[i] !== '--'; i++) {
@@ -109,8 +109,9 @@ Tasks:
                  [--wait [--timeout-ms MS | --until-done]]
                                 Send a follow-up instruction to an existing session
   configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop]
-                    [--auto-handoff | --no-auto-handoff]
-                                Change permission, interaction routing or auto-handoff at runtime
+                    [--auto-handoff | --no-auto-handoff] [--model PROVIDER/MODEL] [--effort LEVEL]
+                                Change permission, interaction routing, auto-handoff, model or effort at runtime
+                                (--effort alone keeps the current model; the choice applies to the next step)
   stop SESSION                  Cancel the active turn of a session and return its latest status
 
 Options for dispatch, resume and configure:
@@ -142,6 +143,10 @@ Interactions:
 
 Monitoring:
   status SESSION                Check session progress, pending interactions and runtime errors
+  progress SESSION [--limit N] [--agent CHILD_ID] [--since-cursor N]
+                                Read the latest step summaries (1 to 50, default 10) without claiming interactions;
+                                the root also lists active subagents, --agent drills into one child,
+                                --since-cursor returns only steps after an earlier cursor within the recent window
   wait SESSION [--timeout-ms MS | --until-done]
                                 Wait until the session settles, needs input or reports a runtime error
   result SESSION                Read the latest status and final reply
@@ -176,6 +181,7 @@ Notes:
         ['cwd', 'provider', 'model', 'effort', 'prompt', 'permission', 'title', 'client', 'timeout-ms', 'query', 'limit']
           .map((k) => [k, { type: 'string' }]),
       ),
+      ...Object.fromEntries(['agent', 'since-cursor'].map((k) => [k, { type: 'string' }])),
       wait: { type: 'boolean' },
       'until-done': { type: 'boolean' },
       'auto-handoff': { type: 'boolean' },
@@ -192,17 +198,21 @@ Notes:
   })
   let { wait, 'timeout-ms': ms, 'until-done': untilDone, ...input } = values
   const send = ['dispatch', 'resume'].includes(name)
-  const positional = { sessions: 0, stop: 1, configure: 1 }[name]
+  const positional = { sessions: 0, stop: 1, configure: 1, progress: 1 }[name]
   if (positionals.length > 1 || (wait && !send) || (ms !== undefined && !wait && name !== 'wait')
     || (positional !== undefined && positionals.length !== positional))
     throw Error('Invalid arguments. Run "whaleport --help" to see usage.')
   if (untilDone && ms !== undefined) throw Error('Choose --until-done or --timeout-ms.')
   if (untilDone && !wait && name !== 'wait') throw Error('--until-done requires wait, dispatch --wait or resume --wait.')
   if (positionals.length) input.sessionId = positionals[0]
-  for (const key of ['interaction-mode', 'interaction-id', 'call-id', 'handoff-to-desktop']) {
+  for (const key of ['interaction-mode', 'interaction-id', 'call-id', 'handoff-to-desktop', 'since-cursor']) {
     if (!Object.hasOwn(input, key)) continue
     input[key.replace(/-(.)/g, (_, c) => c.toUpperCase())] = input[key]
     delete input[key]
+  }
+  if (Object.hasOwn(input, 'agent')) {
+    input.agentId = input.agent
+    delete input.agent
   }
   if (input['auto-handoff'] && input['no-auto-handoff']) throw Error('Choose --auto-handoff or --no-auto-handoff.')
   if (input['auto-handoff'] || input['no-auto-handoff']) input.autoHandoff = !!input['auto-handoff']
@@ -231,6 +241,7 @@ Notes:
   if (name === 'dispatch') input.cwd = resolve(input.cwd ?? '.')
   if (name === 'sessions' && input.cwd !== undefined) input.cwd = resolve(input.cwd)
   if (input.limit !== undefined) input.limit = Number(input.limit)
+  if (input.sinceCursor !== undefined) input.sinceCursor = Number(input.sinceCursor)
   const timing = ms === undefined ? {} : { timeoutMs: Number(ms) }
   if (ms !== undefined && !(Number.isInteger(timing.timeoutMs) && timing.timeoutMs >= 1 && timing.timeoutMs <= 86400000))
     throw Error('--timeout-ms accepts 1 to 86400000 ms.')

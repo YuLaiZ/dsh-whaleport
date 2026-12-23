@@ -19,7 +19,7 @@ function physical(path) {
 }
 function check(expected, actual) {
   if (!actual || ['provider', 'model', 'reasoningEffort'].some((k) => expected[k] !== actual[k]))
-    throw Error('Cannot verify model and reasoning effort. Task not sent.')
+    throw Error('Cannot verify model and reasoning effort.')
 }
 async function metadata(llm, p, m) {
   const info = await llm.resolveModelInfo(p, m)
@@ -51,6 +51,78 @@ function sanitizeFailure(raw) {
   if (typeof raw.requestId === 'string') out.requestId = raw.requestId
   if (typeof raw.offloadImages === 'number') out.offloadImages = raw.offloadImages
   return Object.keys(out).length ? out : undefined
+}
+// progress 只返回裁剪后的步骤摘要：单条文本与总步骤数据均有硬上限，防止大段输出撑爆调用方上下文。
+const STEP_TEXT_LIMIT = 300
+const STEP_BYTES_LIMIT = 16 * 1024
+function textOf(blocks) {
+  return (Array.isArray(blocks) ? blocks : [])
+    .filter((c) => c?.type === 'text' && typeof c.text === 'string')
+    .map((c) => c.text)
+    .join('')
+}
+function stringify(value) {
+  if (typeof value === 'string') return value
+  if (value === undefined || value === null) return ''
+  try {
+    return JSON.stringify(value) ?? ''
+  } catch {
+    return ''
+  }
+}
+// 将一页已落盘事件映射为紧凑步骤；超出 300 字符的文本追加省略号并标记 truncated。
+// 先用整页 tool/call 建表（保证跨游标的 tool/result 仍能回填 tool），再按 sinceCursor 过滤后再裁剪。
+function stepSummaries(records, sinceCursor) {
+  const truncated = { value: false }
+  const clip = (value) => {
+    if (value.length <= STEP_TEXT_LIMIT) return value
+    truncated.value = true
+    return value.slice(0, STEP_TEXT_LIMIT - 1) + '…'
+  }
+  const names = new Map()
+  for (const { event } of records) if (event.type === 'tool/call') names.set(event.data?.callId, event.data?.name)
+  const steps = []
+  for (const { event } of records) {
+    const { type, data = {}, seq, time } = event
+    if (sinceCursor !== undefined && seq <= sinceCursor) continue
+    const base = { seq, time }
+    if (type === 'turn/start') steps.push({ ...base, type: 'turn-start', turn: data.turn })
+    else if (type === 'assistant/message') {
+      const text = textOf(data.message?.content)
+      // 纯 thinking 或纯工具调用的消息没有可读文本，不产出空步骤。
+      if (text.trim()) steps.push({ ...base, type: 'assistant', text: clip(text) })
+    } else if (type === 'tool/call') {
+      const summary = clip(stringify(data.arguments))
+      steps.push({ ...base, type: 'tool-call', tool: data.name, ...(summary ? { summary } : {}) })
+    } else if (type === 'tool/result') {
+      const callId = data.message?.toolCallId ?? data.message?.source?.callId
+      const tool = names.get(callId)
+      const reason = typeof data.error?.reason === 'string' ? data.error.reason : ''
+      const summary = clip([textOf(data.message?.content), reason].filter(Boolean).join('\n'))
+      steps.push({
+        ...base, type: 'tool-result', isError: Boolean(data.message?.isError),
+        // 对应 tool/call 落在窗口外时无法回填工具名，仅保留 callId 供调用方关联。
+        ...(tool ? { tool } : callId !== undefined ? { callId } : {}),
+        ...(summary ? { summary } : {}),
+      })
+    } else if (type === 'job/registered') {
+      const summary = clip(stringify(data.label))
+      // 宿主 JobRegisteredData 没有 status 字段，注册即 registered。
+      steps.push({ ...base, type: 'job', kind: data.kind, status: 'registered', ...(summary ? { summary } : {}) })
+    } else if (type === 'job/settled') {
+      const summary = clip(stringify(data.detail ?? data.label))
+      steps.push({ ...base, type: 'job', kind: data.kind, status: data.status, ...(summary ? { summary } : {}) })
+    } else if (type === 'llm/retry') {
+      const errorCode = data.failure?.code
+      const summary = clip(stringify(data.failure?.message))
+      steps.push({ ...base, type: 'retry', retry: data.retry, ...(errorCode ? { errorCode } : {}), ...(summary ? { summary } : {}) })
+    } else if (type === 'turn/end') {
+      const reason = data.reason?.kind
+      const summary = reason === 'error' ? clip(stringify(data.reason?.error?.message)) : ''
+      steps.push({ ...base, type: 'turn-end', reason, ...(summary ? { summary } : {}) })
+    }
+  }
+  return { steps, truncated: truncated.value }
 }
 function outcome(records) {
   const events = records.map((r) => r.event)
@@ -335,6 +407,21 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
   }
   function desktop(family) {
     return (ctx.typertGateway?.getPendingRemoteEvents?.() ?? []).filter(e => family.has(e.agentId))
+  }
+  // 当前活跃子代理摘要：仅有本地 Session 或存在挂起交互的子代理；external 代理宿主恒报 inactive，不会列出。
+  function activeSubagents(children, family, sessionId) {
+    const waiting = new Set(gate.listPending(sessionId).filter((d) => d.isSubagent).map((d) => d.agentId))
+    // desktop 项没有 isSubagent 字段，按 agentId 归属到子代理。
+    for (const e of desktop(family)) if (e.agentId !== sessionId) waiting.add(e.agentId)
+    return children
+      .filter((c) => c.kind === 'child')
+      .map((c) => {
+        const state = waiting.has(c.id) ? 'waiting-input' : c.activity === 'running' ? 'running' : undefined
+        if (!state) return undefined
+        const name = c.path ?? c.name
+        return { agentId: c.id, ...(name ? { name } : {}), ...(c.label ? { label: c.label } : {}), mode: c.mode, state }
+      })
+      .filter(Boolean)
   }
   async function continued(family, rootSessionId, signal) {
     if (!controller.projections) return []
@@ -692,11 +779,56 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       ...(await status({ sessionId }, signal)),
     }
   }
+  // 独立只读操作：不领取交互、不等待审批预览、不取消 60 秒自动转交计时。
+  async function progress(input, signal = AbortSignal.timeout(30000)) {
+    validate('progress', input)
+    const { sessionId, agentId, sinceCursor } = input
+    const limit = input.limit ?? 10
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw Error('limit must be an integer from 1 to 50.')
+    const { children, family } = await familyOf(sessionId, signal)
+    let address, targetAgentId = sessionId
+    if (agentId !== undefined && agentId !== sessionId) {
+      const entry = children.find((c) => c.id === agentId)
+      if (!entry) throw Error('Subagent not found in this session tree.')
+      if (entry.kind === 'diagnostic') throw Error('Cannot read a subagent whose catalog is unreadable.')
+      if (entry.mode === 'external') throw Error('External subagents have no local session log.')
+      address = { kind: 'subagent', parentSessionId: entry.parentId, childSessionId: entry.id, mode: entry.mode }
+      targetAgentId = entry.id
+    } else address = { kind: 'session', sessionId }
+    // 不传 turnWindow：避免分页在当前回合边界提前停扫，截断跨回合的 sinceCursor 增量。
+    const page = await controller.events({ address, maxMessages: 200 }, signal)
+    const records = page.records ?? []
+    const firstSeq = records[0]?.event.seq
+    const { steps: extracted, truncated: clipped } = stepSummaries(records, sinceCursor)
+    let steps = extracted, truncated = clipped
+    // 窗口起点晚于 sinceCursor + 1 说明中间事件已被窗口丢弃，不承诺无遗漏。
+    if (sinceCursor !== undefined && page.hasMore && (firstSeq === undefined || firstSeq > sinceCursor + 1)) truncated = true
+    if (steps.length > limit) {
+      steps = steps.slice(-limit)
+      truncated = true
+    }
+    let bytes = Buffer.byteLength(JSON.stringify(steps))
+    while (steps.length && bytes > STEP_BYTES_LIMIT) {
+      steps.shift()
+      bytes = Buffer.byteLength(JSON.stringify(steps))
+      truncated = true
+    }
+    const lastActivityAt = records.at(-1)?.event.time
+    const result = {
+      sessionId, agentId: targetAgentId, cursor: page.cursor, steps, truncated,
+      ...(lastActivityAt !== undefined ? { lastActivityAt } : {}),
+    }
+    if (targetAgentId === sessionId) {
+      const active = activeSubagents(children, family, sessionId)
+      if (active.length) result.activeSubagents = active
+    }
+    return result
+  }
   async function configure(input, signal) {
     validate('configure', input)
     // A configure spanning a service stop must not restore interception.
     const version = releaseVersion
-    const { sessionId, permission, interactionMode, autoHandoff } = input
+    const { sessionId, permission, interactionMode, autoHandoff, model, effort } = input
     if (interactionMode !== undefined && !['whaleport', 'desktop'].includes(interactionMode))
       throw Error('Invalid interactionMode.')
     if (permission !== undefined) {
@@ -714,17 +846,40 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       if (!agent) throw error ?? Error('Session unavailable.')
       requireRoot(agent.session.header)
       requireWritable(sessionId)
+      // 模型与强度校验同样前置：任一失败立即短路，不改权限、不切交互模式、不转交挂起项。
+      let target
+      if (model !== undefined || effort !== undefined) {
+        if (model !== undefined) {
+          const [provider, ...rest] = text(model, 'model').split('/')
+          target = { provider: text(provider, 'provider'), model: text(rest.join('/'), 'model') }
+          if (effort !== undefined) target.reasoningEffort = text(effort, 'effort')
+        } else {
+          // 单独改强度：沿用会话当前模型，只替换 reasoningEffort。
+          const current = agent.model?.current?.()
+          if (!current?.provider || !current?.model) throw Error('Specify model together with effort.')
+          target = { provider: current.provider, model: current.model, reasoningEffort: text(effort, 'effort') }
+        }
+        target = await verify(llm, target)
+      }
       // 权限失败立即终止：不切换交互模式、不改 autoHandoff、不转交挂起项。
       if (permission !== undefined) await applyPermission(agent, permission, false)
+      if (target) {
+        // 写入根会话的 model/selection，不调用会修改全局默认模型的 controller.selectModel()。
+        agent.model.select({ ...target })
+        check(target, agent.model.current())
+      }
       let handedOffCount = 0
       if (version === releaseVersion) {
         if (interactionMode !== undefined) gate.modes.set(sessionId, interactionMode)
         if (autoHandoff !== undefined) gate.setAutoHandoff(sessionId, autoHandoff)
         handedOffCount = interactionMode === 'desktop' ? gate.handoffSession(sessionId) : 0
       }
+      // selection 表示会话已记录的选择，下一 step（空闲时为下次 resume）生效，不打断当前请求。
+      const selection = agent.model?.current?.()
       return {
         sessionId,
         ...permissionOf(agent),
+        ...(selection ? { selection } : {}),
         ...modeOf(sessionId),
         ...autoOf(sessionId),
         handedOffCount,
@@ -738,6 +893,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
     models,
     workspaces,
     permissions,
+    progress,
     respond,
     sessions,
     stop,

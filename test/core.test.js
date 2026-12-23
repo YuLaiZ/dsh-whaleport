@@ -1441,12 +1441,281 @@ test('wait 中止时不提前标记 runtimeErrors 已通知，且仅标记本次
   assert.equal((await api.wait({ ...id, timeoutMs: 25 })).status, 'timeout')
 })
 
-test('validate 校验 configure 至少一项、autoHandoff 布尔与 sessions limit 范围，共注册 12 个操作', () => {
-  assert.equal(tools.length, 12)
+test('progress 查根返回最新步骤与活跃子代理摘要，保持只读且不取消自动转交', async t => {
+  const h = titleHost(), api = operations(h.ctx, { handoffMs: 40, poll: 5000 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.state.running = true
+  let request
+  const original = h.ctx.sessionController.events
+  h.ctx.sessionController.events = (r) => { request = r; return original(r) }
+  h.add('turn/start', { turn: 2 })
+  // 纯 thinking 消息没有可读文本，不产出空步骤。
+  h.add('assistant/message', { turn: 2, message: { content: [{ type: 'thinking', thinking: '...' }] } })
+  h.add('tool/call', { turn: 2, callId: 'c1', name: 'read', arguments: '{"path":"a.ts"}' })
+  h.add('tool/result', { turn: 2, message: { toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] } })
+  // 对应 tool/call 落在窗口外：省略 tool 并保留 callId，错误 reason 并入摘要。
+  h.add('tool/result', { turn: 2, message: { source: { kind: 'tool', callId: 'old' }, isError: true, content: [] }, error: { code: 'E_FAIL', reason: 'boom' } })
+  h.add('job/registered', { jobId: 'j1', owner: 's', kind: 'workflow', label: 'flow', startedAt: 1 })
+  h.add('job/settled', { jobId: 'j1', owner: 's', kind: 'workflow', label: 'flow', status: 'failed', detail: 'killed' })
+  h.add('llm/retry', { retryId: 'r1', retry: 2, maxRetries: 5, delayMs: 10, provider: 'zai', failure: { code: 'RATE_LIMIT', message: 'rate limited' } })
+  h.add('turn/end', { turn: 2, reason: { kind: 'error', error: { message: 'boom' } } })
+  h.children.push(
+    { kind: 'child', id: 'run', parentId: 's', path: 'reviewer', label: '核查', mode: 'continuable', activity: 'running' },
+    { kind: 'child', id: 'done', parentId: 's', name: 'old', label: '旧', mode: 'continuable', activity: 'inactive' },
+    { kind: 'child', id: 'ask', parentId: 's', label: 'ask', mode: 'one-shot', activity: 'inactive' },
+  )
+  const child = h.childAgent('ask')
+  h.ctx.subagents.rootOf = agent => (agent === child ? { id: 's' } : undefined)
+  const pending = h.listeners.get('approval/request')({ agent: child, toolName: 'bash', callId: 'c' }, () => 'handed-off')
+  const result = await api.progress(id)
+  assert.deepEqual(request, { address: { kind: 'session', sessionId: 's' }, maxMessages: 200 })
+  assert.equal(result.sessionId, 's')
+  assert.equal(result.agentId, 's')
+  assert.equal(result.cursor, h.state.cursor)
+  assert.equal(result.lastActivityAt, h.events.at(-1).event.time)
+  assert.equal(result.truncated, false)
+  assert.deepEqual(result.steps.map(s => s.type), ['turn-start', 'tool-call', 'tool-result', 'tool-result', 'job', 'job', 'retry', 'turn-end'])
+  assert.deepEqual(result.steps[0], { seq: result.steps[0].seq, time: result.steps[0].time, type: 'turn-start', turn: 2 })
+  assert.deepEqual(result.steps[1], { seq: result.steps[1].seq, time: result.steps[1].time, type: 'tool-call', tool: 'read', summary: '{"path":"a.ts"}' })
+  assert.deepEqual(result.steps[2], { seq: result.steps[2].seq, time: result.steps[2].time, type: 'tool-result', tool: 'read', isError: false, summary: 'ok' })
+  assert.deepEqual(result.steps[3], { seq: result.steps[3].seq, time: result.steps[3].time, type: 'tool-result', callId: 'old', isError: true, summary: 'boom' })
+  assert.deepEqual(result.steps[4], { seq: result.steps[4].seq, time: result.steps[4].time, type: 'job', kind: 'workflow', status: 'registered', summary: 'flow' })
+  assert.deepEqual(result.steps[5], { seq: result.steps[5].seq, time: result.steps[5].time, type: 'job', kind: 'workflow', status: 'failed', summary: 'killed' })
+  assert.deepEqual(result.steps[6], { seq: result.steps[6].seq, time: result.steps[6].time, type: 'retry', retry: 2, errorCode: 'RATE_LIMIT', summary: 'rate limited' })
+  assert.deepEqual(result.steps[7], { seq: result.steps[7].seq, time: result.steps[7].time, type: 'turn-end', reason: 'error', summary: 'boom' })
+  // 已结束子代理不列出；gate 挂起的子代理为 waiting-input。
+  assert.deepEqual(result.activeSubagents, [
+    { agentId: 'run', name: 'reviewer', label: '核查', mode: 'continuable', state: 'running' },
+    { agentId: 'ask', label: 'ask', mode: 'one-shot', state: 'waiting-input' },
+  ])
+  // 真正只读：未领取、未等待预览，挂起项仍在且 60 秒自动转交计时未被取消。
+  assert.equal((await api.status(id)).pendingDetails.length, 1)
+  assert.equal(await pending, 'handed-off')
+  // 转交后进入 DSH 界面的挂起项同样按 agentId 匹配为 waiting-input，根自身的挂起不列入。
+  h.children[0].activity = 'inactive'
+  h.pending.push({ agentId: 'run', event: 'approval/request' }, { agentId: 's', event: 'approval/request' })
+  const desktop = await api.progress({ ...id, limit: 1 })
+  assert.deepEqual(desktop.activeSubagents, [{ agentId: 'run', name: 'reviewer', label: '核查', mode: 'continuable', state: 'waiting-input' }])
+  assert.deepEqual(desktop.steps.map(s => s.type), ['turn-end'])
+  assert.equal(desktop.truncated, true)
+})
+
+test('progress --agent 钻取单子代理，拒绝非所属、external 与 diagnostic 子代理', async t => {
+  const h = titleHost(), api = operations(h.ctx)
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.children.push(
+    { kind: 'child', id: 'kid', parentId: 's', name: 'worker', label: '干活', mode: 'continuable', activity: 'running' },
+    { kind: 'child', id: 'ext', parentId: 's', mode: 'external', activity: 'inactive' },
+    { kind: 'diagnostic', id: 'bad', reason: 'corrupt' },
+  )
+  h.add('turn/start', { turn: 1 }, 'kid')
+  h.add('assistant/message', { turn: 1, message: { content: [{ type: 'text', text: '子代理回复' }] } }, 'kid')
+  h.add('assistant/message', { turn: 1, message: { content: [{ type: 'tool-call' }] } }, 'kid')
+  let request
+  const original = h.ctx.sessionController.events
+  h.ctx.sessionController.events = (r) => { request = r; return original(r) }
+  const drill = await api.progress({ ...id, agentId: 'kid', limit: 5 })
+  assert.deepEqual(request, {
+    address: { kind: 'subagent', parentSessionId: 's', childSessionId: 'kid', mode: 'continuable' }, maxMessages: 200,
+  })
+  assert.equal(drill.agentId, 'kid')
+  assert.equal('activeSubagents' in drill, false)
+  assert.deepEqual(drill.steps.map(s => [s.type, s.text]), [['turn-start', undefined], ['assistant', '子代理回复']])
+  assert.equal(drill.truncated, false)
+  // agentId 等于根会话时等同查根。
+  const root = await api.progress({ ...id, agentId: 's' })
+  assert.equal(root.agentId, 's')
+  assert.deepEqual(request.address, { kind: 'session', sessionId: 's' })
+  assert.deepEqual(root.activeSubagents, [{ agentId: 'kid', name: 'worker', label: '干活', mode: 'continuable', state: 'running' }])
+  await assert.rejects(api.progress({ ...id, agentId: 'nope' }), /not found/)
+  await assert.rejects(api.progress({ ...id, agentId: 'ext' }), /External/)
+  await assert.rejects(api.progress({ ...id, agentId: 'bad' }), /unreadable/)
+  for (const limit of [0, 51, 1.5]) await assert.rejects(api.progress({ ...id, limit }), /limit/)
+  await assert.rejects(api.progress({ sessionId: 'missing' }), /not found/)
+})
+
+test('progress 有限窗口 sinceCursor 与四类 truncated，空窗口省略 lastActivityAt', async t => {
+  const h = titleHost(), api = operations(h.ctx)
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  const empty = await api.progress(id)
+  assert.deepEqual(empty, { sessionId: 's', agentId: 's', cursor: 0, steps: [], truncated: false })
+  for (let i = 1; i <= 5; i++) h.add('turn/start', { turn: i })
+  // 窗口覆盖时只返回游标之后的新增步骤。
+  const incremental = await api.progress({ ...id, sinceCursor: 3 })
+  assert.deepEqual(incremental.steps.map(s => s.seq), [4, 5])
+  assert.equal(incremental.truncated, false)
+  assert.equal(incremental.cursor, 5)
+  assert.equal(incremental.lastActivityAt, h.events.at(-1).event.time)
+  const none = await api.progress({ ...id, sinceCursor: 5 })
+  assert.deepEqual(none.steps, [])
+  assert.equal(none.truncated, false)
+  assert.equal(none.cursor, 5)
+  // 窗口起点晚于 sinceCursor + 1 且仍有更早历史：明确告知可能遗漏。
+  h.events.length = 0
+  for (let i = 1; i <= 3; i++) h.add('turn/start', { turn: i })
+  h.state.hasMore = true
+  const gap = await api.progress({ ...id, sinceCursor: 1 })
+  assert.deepEqual(gap.steps.map(s => s.seq), [6, 7, 8])
+  assert.equal(gap.truncated, true)
+  // 窗口起点已覆盖到 sinceCursor 时，即使仍有更早历史也不算断档。
+  assert.equal((await api.progress({ ...id, sinceCursor: 5 })).truncated, false)
+  // 空窗口带 sinceCursor 且仍有更早历史：同样告知可能遗漏，并省略 lastActivityAt。
+  h.events.length = 0
+  assert.deepEqual(await api.progress({ ...id, sinceCursor: 0 }), { sessionId: 's', agentId: 's', cursor: 8, steps: [], truncated: true })
+  h.state.hasMore = false
+  // 超过 limit 截取最新步骤。
+  for (let i = 1; i <= 5; i++) h.add('turn/start', { turn: i })
+  const limited = await api.progress({ ...id, limit: 2 })
+  assert.deepEqual(limited.steps.map(s => s.seq), [12, 13])
+  assert.equal(limited.truncated, true)
+  assert.equal((await api.progress({ ...id, limit: 5 })).truncated, false)
+  // 单条 text 超过 300 字符硬裁剪。
+  h.events.length = 0
+  h.add('assistant/message', { turn: 1, message: { content: [{ type: 'text', text: '长'.repeat(400) }] } })
+  const clipped = await api.progress(id)
+  assert.equal(clipped.steps[0].text.length, 300)
+  assert.ok(clipped.steps[0].text.endsWith('…'))
+  assert.equal(clipped.truncated, true)
+  h.events.length = 0
+  h.add('tool/call', { callId: 'c', name: 'bash', arguments: 'x'.repeat(400) })
+  h.add('tool/result', { message: { toolCallId: 'c', isError: true, content: [{ type: 'text', text: 'y'.repeat(400) }] } })
+  const tools = await api.progress(id)
+  assert.equal(tools.steps[0].summary.length, 300)
+  assert.equal(tools.steps[1].summary.length, 300)
+  assert.equal(tools.truncated, true)
+  // 历史步骤被裁剪时，sinceCursor 空增量不误报 truncated；跨游标的 tool/result 仍能回填 tool 名。
+  const latestCursor = tools.cursor
+  const emptyAfterClipped = await api.progress({ ...id, sinceCursor: latestCursor })
+  assert.deepEqual(emptyAfterClipped.steps, [])
+  assert.equal(emptyAfterClipped.truncated, false)
+  h.add('tool/result', { message: { toolCallId: 'c', isError: false, content: [{ type: 'text', text: 'ok' }] } })
+  const crossCursor = await api.progress({ ...id, sinceCursor: latestCursor })
+  assert.deepEqual(crossCursor.steps.map(s => [s.type, s.tool, s.summary]), [['tool-result', 'bash', 'ok']])
+  assert.equal(crossCursor.truncated, false)
+  // 总 steps 序列化超过 16 KB 时从最早步骤丢弃。
+  h.events.length = 0
+  for (let i = 0; i < 20; i++) h.add('assistant/message', { turn: 1, message: { content: [{ type: 'text', text: '长'.repeat(300) }] } })
+  const sized = await api.progress({ ...id, limit: 50 })
+  assert.ok(Buffer.byteLength(JSON.stringify(sized.steps)) <= 16 * 1024)
+  assert.ok(sized.steps.length > 10 && sized.steps.length < 20, String(sized.steps.length))
+  assert.equal(sized.steps.at(-1).seq, h.state.cursor)
+  assert.equal(sized.truncated, true)
+})
+
+test('configure 运行态热改 model 与单独改 effort：复用 verify 校验、写入会话 selection、不改全局默认', async t => {
+  const h = titleHost(), api = operations(h.ctx, { handoffMs: 5000, poll: 5000 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  assert.deepEqual(h.agent.model.current(), selection)
+  let selects = 0
+  const select = h.agent.model.select
+  h.agent.model.select = (m) => { selects++; select(m) }
+  // 仅传 model：由 verify() 回落至该模型的 defaultEffort。
+  h.ctx.llm.resolveModelInfo = () => ({ reasoning: { defaultEffort: 'high', efforts: [{ id: 'high' }, { id: 'max' }] } })
+  // 宿主解析调用配置时为未指定强度的模型补齐默认强度。
+  h.ctx.llm.resolveCallConfig = (m) => ({ reasoningEffort: 'high', ...m })
+  h.state.running = true
+  const running = await api.configure({ ...id, model: 'zai/glm' })
+  assert.deepEqual(running.selection, { provider: 'zai', model: 'glm', reasoningEffort: 'high' })
+  assert.deepEqual(h.agent.model.current(), running.selection)
+  assert.equal(running.status, 'running')
+  assert.equal(running.handedOffCount, 0)
+  assert.equal(h.prompts.length, 1)
+  // 等待审批时单独改 effort：沿用会话当前 provider/model，挂起项不转交。
+  const pending = h.listeners.get('approval/request')({ agent: h.agent, toolName: 'bash', callId: 'a' }, () => 'next')
+  const effortOnly = await api.configure({ ...id, effort: 'max' })
+  assert.deepEqual(effortOnly.selection, { provider: 'zai', model: 'glm', reasoningEffort: 'max' })
+  assert.equal(effortOnly.status, 'input-required')
+  assert.equal(effortOnly.pendingDetails.length, 1)
+  await api.respond({ ...id, interactionId: effortOnly.pendingDetails[0].interactionId, decision: 'reject' })
+  assert.equal(await pending, 'rejected')
+  // 空闲时组合修改模型、强度与其他配置。
+  h.state.running = false
+  h.finish()
+  const idle = await api.configure({ ...id, model: 'zai/glm', effort: 'high', autoHandoff: false })
+  assert.deepEqual(idle.selection, { provider: 'zai', model: 'glm', reasoningEffort: 'high' })
+  assert.equal(idle.autoHandoff, false)
+  assert.equal(idle.status, 'completed')
+  assert.equal(selects, 3)
+  // 未改模型时同样返回会话已记录的 selection。
+  const untouched = await api.configure({ ...id, interactionMode: 'desktop' })
+  assert.deepEqual(untouched.selection, idle.selection)
+  assert.equal(selects, 3)
+  assert.equal(h.ctx.sessionController.selectModel, undefined)
+  // 换模型校验进行期间持有会话锁：并发的 resume 被互斥拒绝。
+  let release, entered
+  const started = new Promise(r => { entered = r })
+  const info = h.ctx.llm.resolveModelInfo
+  h.ctx.llm.resolveModelInfo = async (...args) => { entered(); await new Promise(r => { release = r }); return info(...args) }
+  const configuring = api.configure({ ...id, model: 'zai/glm', effort: 'max' })
+  await started
+  await assert.rejects(api.resume({ ...id, prompt: '继续' }), /submission is already in progress/)
+  assert.equal((await api.progress(id)).steps.length > 0, true)
+  release()
+  assert.deepEqual((await configuring).selection, selection)
+  assert.equal(h.prompts.length, 1)
+})
+
+test('configure 非法 model 或 effort 前置短路：不改权限、不切模式、不转交，报错文案中性', async t => {
+  const h = titleHost(), api = operations(h.ctx, { handoffMs: 5000 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  const pending = h.listeners.get('approval/request')({ agent: h.agent, toolName: 'bash', callId: 'a' }, () => 'next')
+  h.ctx.get = key => ({
+    permissionPresets: h.presets,
+    commands: { execute: async (agent, command) => {
+      h.presets.set(agent.session, command.slice('/permission '.length))
+      return { result: { kind: 'success' } }
+    } },
+  })[key]
+  for (const patch of [
+    { model: 'x/y' }, { model: 'zai/glm', effort: 'low' }, { effort: 'low' },
+    { effort: 'low', permission: 'auto', interactionMode: 'desktop' },
+    { model: 'x/y', effort: 'max', permission: 'auto', interactionMode: 'desktop' },
+  ]) await assert.rejects(api.configure({ ...id, ...patch }))
+  h.ctx.llm.resolveCallConfig = () => ({ ...selection, model: 'other' })
+  await assert.rejects(api.configure({ ...id, model: 'zai/glm', effort: 'max' }),
+    (error) => error.message === 'Cannot verify model and reasoning effort.')
+  const after = await api.status(id)
+  assert.equal(after.permission, 'read-only')
+  assert.equal(after.interactionMode, 'whaleport')
+  assert.equal(after.autoHandoff, true)
+  assert.equal(after.pendingDetails.length, 1)
+  assert.deepEqual(h.changes, [])
+  assert.deepEqual(h.agent.model.current(), selection)
+  await api.respond({ ...id, interactionId: after.pendingDetails[0].interactionId, decision: 'reject' })
+  assert.equal(await pending, 'rejected')
+  // 会话没有当前模型时不能单独改强度。
+  const current = h.agent.model.current
+  h.agent.model.current = () => undefined
+  await assert.rejects(api.configure({ ...id, effort: 'max' }), /model together with effort/)
+  h.agent.model.current = current
+  assert.deepEqual((await api.configure({ ...id, autoHandoff: true })).selection, selection)
+})
+test('validate 校验 configure 至少一项、autoHandoff 布尔与 sessions/progress limit 范围，共注册 13 个操作', () => {
+  assert.equal(tools.length, 13)
   assert.deepEqual(tools.map(t => t.name), [
     'models', 'workspaces', 'permissions', 'dispatch', 'resume', 'respond', 'status', 'wait', 'result',
-    'sessions', 'stop', 'configure',
+    'progress', 'sessions', 'stop', 'configure',
   ])
+  assert.throws(() => validate('configure', { ...id, autoHandoff: 1 }))
+  validate('configure', { ...id, model: 'zai/glm' })
+  validate('configure', { ...id, effort: 'max' })
+  assert.throws(() => validate('progress', {}))
+  validate('progress', id)
+  for (const limit of [0, 51, 2.5, '10']) assert.throws(() => validate('progress', { ...id, limit }))
+  validate('progress', { ...id, limit: 50, agentId: 'child', sinceCursor: 0 })
+  for (const sinceCursor of [-1, 1.5, '1']) assert.throws(() => validate('progress', { ...id, sinceCursor }))
+  assert.throws(() => validate('progress', { ...id, agentId: ' ' }))
+  assert.throws(() => validate('progress', { ...id, unknown: 1 }))
+  assert.equal(tools.find(t => t.name === 'progress').inputSchema.properties.limit.maximum, 50)
+  assert.equal(tools.find(t => t.name === 'sessions').inputSchema.properties.limit.maximum, 100)
+  assert.match(tools.find(t => t.name === 'progress').inputSchema.properties.limit.description, /steps/)
+  assert.match(tools.find(t => t.name === 'configure').inputSchema.properties.effort.description, /alone/)
+  assert.match(tools.find(t => t.name === 'dispatch').inputSchema.properties.effort.description, /Requires model/)
   assert.throws(() => validate('configure', id), /at least one/)
   assert.throws(() => validate('configure', { ...id, autoHandoff: 'yes' }))
   assert.throws(() => validate('configure', { ...id, permission: 1 }))

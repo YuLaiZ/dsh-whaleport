@@ -443,7 +443,7 @@ test('冲突、启停、端口、轮换、普通 API、独立 CLI 和两种 MCP'
       await client.connect(transport)
       const { tools } = await client.listTools()
       assert.ok(tools.some(tool => tool.name === 'respond'))
-      assert.equal(tools.length, 12)
+      assert.equal(tools.length, 13)
       if (catalog) assert.deepEqual(tools, catalog)
       catalog = tools
       for (const [name, args, key, value] of [
@@ -896,7 +896,7 @@ test('CLI 与 stdio 分段等待，预算耗尽、需要输入和取消时停止
  assert.deepEqual(slices, [240000])
 })
 
-test('HTTP 与两种 MCP 提供 sessions、stop、configure 共 12 个工具，wait 超过 30 分钟仍被拒绝', async t => {
+test('HTTP 与两种 MCP 提供 progress、sessions、stop、configure 共 13 个工具，wait 超过 30 分钟仍被拒绝', async t => {
   const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 10 })
   const entry = service(api)
   t.after(() => entry.dispose())
@@ -926,8 +926,23 @@ test('HTTP 与两种 MCP 提供 sessions、stop、configure 共 12 个工具，w
   for (const [name, body] of [['configure', { sessionId: 's' }], ['stop', {}], ['sessions', { limit: 101 }],
     ['wait', { sessionId: 's', timeoutMs: 1800001 }]])
     assert.equal((await post(name, body)).status, 400)
+  // progress 为只读操作：返回最新步骤与游标，非法 limit、缺少会话或不属于该树的子代理均返回 400。
   h.finish()
   assert.equal((await post('wait', { sessionId: 's', timeoutMs: 1800000 })).status, 200)
+  const progressed = await (await post('progress', { sessionId: 's', limit: 5 })).json()
+  assert.equal(progressed.sessionId, 's')
+  assert.deepEqual(progressed.steps.map(s => s.type), ['turn-start', 'assistant', 'turn-end'])
+  assert.equal(progressed.truncated, false)
+  assert.deepEqual(await (await post('progress', { sessionId: 's', sinceCursor: progressed.cursor })).json(), {
+    sessionId: 's', agentId: 's', cursor: progressed.cursor, lastActivityAt: progressed.lastActivityAt, steps: [], truncated: false,
+  })
+  assert.deepEqual((await (await post('progress', { sessionId: 's', limit: 1 })).json()).steps.map(s => s.type), ['turn-end'])
+  // configure 热改模型与强度：单独传 effort 沿用当前模型，selection 表示会话已记录的选择。
+  assert.deepEqual((await (await post('configure', { sessionId: 's', effort: 'max' })).json()).selection, { provider: 'zai', model: 'glm', reasoningEffort: 'max' })
+  assert.deepEqual((await (await post('configure', { sessionId: 's', model: 'zai/glm', effort: 'max', autoHandoff: true })).json()).selection, { provider: 'zai', model: 'glm', reasoningEffort: 'max' })
+  for (const [name, body] of [['progress', { sessionId: 's', limit: 51 }], ['progress', {}], ['progress', { sessionId: 's', agentId: 'nope' }],
+    ['configure', { sessionId: 's', model: 'x/y' }], ['configure', { sessionId: 's', effort: 'low' }]])
+    assert.equal((await post(name, body)).status, 400)
   for (const transport of [
     new StreamableHTTPClientTransport(new URL(url + '/mcp'), { requestInit: { headers } }),
     new StdioClientTransport({ command: process.execPath, args: [executable, 'mcp'], env: { [homeVariable]: home } }),
@@ -937,7 +952,7 @@ test('HTTP 与两种 MCP 提供 sessions、stop、configure 共 12 个工具，w
       await client.connect(transport)
       const { tools } = await client.listTools()
       assert.deepEqual(tools.map(tool => tool.name), [
-        'models', 'workspaces', 'permissions', 'dispatch', 'resume', 'respond', 'status', 'wait', 'result', 'sessions', 'stop', 'configure',
+        'models', 'workspaces', 'permissions', 'dispatch', 'resume', 'respond', 'status', 'wait', 'result', 'progress', 'sessions', 'stop', 'configure',
       ])
       const call = async (name, args) => {
         const res = await client.callTool({ name, arguments: args })
@@ -948,6 +963,11 @@ test('HTTP 与两种 MCP 提供 sessions、stop、configure 共 12 个工具，w
       assert.equal((await call('stop', { sessionId: 's' })).accepted, true)
       h.state.running = false
       assert.equal((await call('configure', { sessionId: 's', interactionMode: 'whaleport' })).interactionMode, 'whaleport')
+      assert.deepEqual((await call('configure', { sessionId: 's', effort: 'max' })).selection, { provider: 'zai', model: 'glm', reasoningEffort: 'max' })
+      assert.deepEqual((await call('progress', { sessionId: 's', limit: 2 })).steps.map(s => s.type), ['assistant', 'turn-end'])
+      assert.equal('activeSubagents' in (await call('progress', { sessionId: 's' })), false)
+      assert.match(await call('progress', { sessionId: 's', agentId: 'nope' }), /not found/)
+      assert.match(await call('configure', { sessionId: 's', model: 'x/y' }), /catalog/)
       assert.equal((await call('wait', { sessionId: 's', timeoutMs: 1800000 })).status, 'completed')
       assert.match(await call('wait', { sessionId: 's', timeoutMs: 1800001 }), /timeoutMs/)
       assert.match(await call('wait', { sessionId: 's', timeoutMs: 86400000 }), /timeoutMs/)
@@ -1038,10 +1058,10 @@ test('CLI wait、dispatch --wait 与 resume --wait 以 240 秒分片支持 24 �
   assert.match(gone.err, /WhalePort settings/)
 })
 
-test('dispatch 与 resume 回执附带 profile 与 autoHandoff，sessions、stop、configure 解析 CLI 参数并校验互斥与位置参数', async t => {
+test('dispatch 与 resume 回执附带 profile 与 autoHandoff，sessions、stop、configure、progress 解析 CLI 参数并校验互斥与位置参数', async t => {
   const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 10 })
   const seen = []
-  for (const name of ['dispatch', 'resume', 'sessions', 'stop', 'configure']) {
+  for (const name of ['dispatch', 'resume', 'sessions', 'stop', 'configure', 'progress']) {
     const original = api[name]
     t.mock.method(api, name, function (...args) {
       seen.push([name, args[0]])
@@ -1092,6 +1112,30 @@ test('dispatch 与 resume 回执附带 profile 与 autoHandoff，sessions、stop
   assert.equal(configured.interactionMode, 'desktop')
   assert.equal(configured.autoHandoff, false)
   assert.deepEqual(sent('configure'), { sessionId: 's', permission: 'auto', interactionMode: 'desktop', autoHandoff: false })
+  // configure --model/--effort reach the service as model/effort; --effort alone keeps the current model.
+  h.state.running = true
+  const swapped = await cli(['configure', 's', '--model', 'zai/glm', '--effort', 'max'])
+  assert.deepEqual(swapped.selection, { provider: 'zai', model: 'glm', reasoningEffort: 'max' })
+  assert.deepEqual(sent('configure'), { sessionId: 's', model: 'zai/glm', effort: 'max' })
+  assert.deepEqual((await cli(['configure', 's', '--effort', 'max'])).selection, swapped.selection)
+  h.state.running = false
+  // progress takes exactly one session ID; --limit and --since-cursor become numbers and --agent maps to agentId.
+  h.children.push({ kind: 'child', id: 'kid', parentId: 's', mode: 'continuable', activity: 'running' })
+  h.add('turn/start', { turn: 3 })
+  const drilled = await cli(['--profile', 'desktop', 'progress', 's', '--limit', '5', '--agent', 'kid', '--since-cursor', '0'])
+  assert.equal(drilled.agentId, 'kid')
+  assert.deepEqual(drilled.steps, [])
+  assert.deepEqual(sent('progress'), { sessionId: 's', limit: 5, agentId: 'kid', sinceCursor: 0 })
+  // A value that looks like --profile belongs to --agent instead of the profile scan.
+  assert.match(await cli(['progress', 's', '--agent=--profile=web', '--since-cursor=1'], '', 1), /not found/)
+  assert.deepEqual(sent('progress'), { sessionId: 's', agentId: '--profile=web', sinceCursor: 1 })
+  const listed = await cli(['progress', 's', '--profile=desktop'])
+  assert.deepEqual(listed.activeSubagents, [{ agentId: 'kid', mode: 'continuable', state: 'running' }])
+  // The root window still carries the earlier finished turn before the new turn start.
+  assert.deepEqual(listed.steps.map(s => s.type), ['turn-start', 'assistant', 'turn-end', 'turn-start'])
+  assert.equal('profile' in listed, false)
+  assert.match(await cli(['progress', 's', '--agent', 'kid', '--profile', 'web'], '', 1), /web.*not running/)
+  assert.match(await cli(['progress', 's', '--agent', 'nope'], '', 1), /not found/)
   // Exclusivity, positional and budget checks fail before any request is sent.
   const before = seen.length
   const dispatch = ['dispatch', '--model', task.model, '--prompt', 'go']
@@ -1099,6 +1143,12 @@ test('dispatch 与 resume 回执附带 profile 与 autoHandoff，sessions、stop
     [['stop'], /Invalid arguments/], [['stop', 's', 'extra'], /Invalid arguments/],
     [['configure'], /Invalid arguments/], [['configure', 's', 'extra'], /Invalid arguments/],
     [['sessions', 'extra'], /Invalid arguments/],
+    [['progress'], /Invalid arguments/], [['progress', 's', 'extra'], /Invalid arguments/],
+    [['progress', 's', '--limit', '0'], /Invalid argument: limit/], [['progress', 's', '--limit', '51'], /Invalid argument: limit/],
+    [['progress', 's', '--since-cursor', 'abc'], /Invalid argument: sinceCursor/], [['progress', 's', '--since-cursor=-1'], /Invalid argument: sinceCursor/],
+    [['progress', 's', '--since-cursor', '-1'], /ambiguous/],
+    [['progress', 's', '--agent', ' '], /Invalid argument: agentId/], [['progress', 's', '--permission', 'auto'], /Invalid argument: permission/],
+    [['configure', 's', '--model', ''], /Invalid argument: model/], [['configure', 's', '--effort', ' '], /Invalid argument: effort/],
     [['wait', 's', '--until-done', '--timeout-ms', '1000'], /--until-done or --timeout-ms/],
     [[...dispatch, '--wait', '--until-done', '--timeout-ms', '1000'], /--until-done or --timeout-ms/],
     [[...dispatch, '--until-done'], /--until-done requires/],

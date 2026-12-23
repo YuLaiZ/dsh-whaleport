@@ -6,6 +6,7 @@ const types = {
   interactionMode: { ...string, enum: ['whaleport', 'desktop'] },
   autoHandoff: flag,
   limit: { type: 'integer', minimum: 1, maximum: 100 },
+  sinceCursor: { type: 'integer', minimum: 0 },
   decision: { ...string, enum: ['allow-once', 'reject', 'cancel'] },
   approve: flag, cancel: { ...flag, enum: [true] }, handoffToDesktop: { ...flag, enum: [true] },
   selected,
@@ -37,7 +38,18 @@ const fields = {
   provider: 'Provider ID to filter the model catalog.',
   prompt: 'Full task text, including line breaks and user constraints.',
   sessionId: 'Top-level DSH session ID returned by dispatch.',
+  agentId: 'Subagent session ID from activeSubagents. Reads that one subagent of the root session.',
+  sinceCursor: 'Event cursor from an earlier progress call. Returns only later steps within the recent window.',
   timeoutMs: 'Wait budget in milliseconds (default 30000). On timeout, wait again with the same session ID.',
+}
+// Per-operation field variants keep same-named parameters from sharing one schema or description.
+const overrides = {
+  progress: {
+    limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum number of recent steps to return (default 10).' },
+  },
+  configure: {
+    effort: { description: 'Reasoning effort ID supported by the selected or current model. Pass it alone to keep the current model.' },
+  },
 }
 const definitions = {
   models: ['List DSH model routes and supported reasoning efforts.', [], ['provider']],
@@ -65,12 +77,17 @@ const definitions = {
     ['timeoutMs'],
   ],
   result: ['Read the latest session status and final reply when available.', ['sessionId']],
+  progress: [
+    'Read the latest step summaries of a root session, or of one subagent by agentId. Read-only: never claims interactions. Only the root lists activeSubagents.',
+    ['sessionId'],
+    ['limit', 'agentId', 'sinceCursor'],
+  ],
   sessions: ['List top-level sessions by recent activity without activating cold ones.', [], ['cwd', 'query', 'limit']],
   stop: ['Cancel the active root turn of a session and return its latest status.', ['sessionId']],
   configure: [
-    'Change permission, interactionMode, or autoHandoff of a top-level session at runtime. Pass at least one.',
+    'Change permission, interactionMode, autoHandoff, model, or effort of a top-level session at runtime. Pass at least one.',
     ['sessionId'],
-    ['permission', 'interactionMode', 'autoHandoff'],
+    ['permission', 'interactionMode', 'autoHandoff', 'model', 'effort'],
   ],
 }
 export const tools = Object.entries(definitions).map(([name, [description, required, optional = []]]) => ({
@@ -86,6 +103,7 @@ export const tools = Object.entries(definitions).map(([name, [description, requi
         {
           description: fields[key],
           ...(types[key] ?? string),
+          ...overrides[name]?.[key],
         },
       ]),
     ),
@@ -122,8 +140,8 @@ export function validate(name, args) {
   const schema = tools.find(t => t.name === name)?.inputSchema
   if (!schema) throw Error('Unknown operation or invalid arguments.')
   check(schema, args, name)
-  if (name === 'configure' && args.permission === undefined && args.interactionMode === undefined && args.autoHandoff === undefined)
-    throw Error('Specify at least one of permission, interactionMode and autoHandoff.')
+  if (name === 'configure' && ['permission', 'interactionMode', 'autoHandoff', 'model', 'effort'].every((key) => args[key] === undefined))
+    throw Error('Specify at least one of permission, interactionMode, autoHandoff, model and effort.')
   if (name !== 'respond') return
   if (!!args.interactionId === !!args.callId) throw Error('Specify exactly one of interactionId and callId.')
   const actions = [args.decision, args.answers, args.selected || args.custom, args.approve, args.cancel, args.handoffToDesktop]

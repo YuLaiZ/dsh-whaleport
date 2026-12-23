@@ -2,13 +2,14 @@ export const selection = { provider: 'zai', model: 'glm', reasoningEffort: 'max'
 export const task = { cwd: process.cwd(), model: 'zai/glm', effort: 'max', prompt: '审查\n并说明' }
 export function host() {
   const events = [],
+    childEvents = new Map(),
     prompts = [],
     children = [],
     jobs = [],
     pending = [],
     items = [],
     cancels = []
-  const state = { running: false, pendingInput: [], queue: [], cursor: 0 }
+  const state = { running: false, pendingInput: [], queue: [], cursor: 0, hasMore: false }
   let current
   const agent = {
     session: { header: { cwd: process.cwd() } },
@@ -19,8 +20,15 @@ export function host() {
       },
     },
   }
-  const add = (type, data) =>
-    events.push({ type: 'event', event: { type, data, time: Date.now(), seq: ++state.cursor } })
+  // 第三个参数为子代理会话 ID 时写入该子代理的事件流；seq 全局递增以模拟同一宿主日志。
+  const streamOf = (sessionId) => {
+    if (sessionId === undefined) return events
+    let stream = childEvents.get(sessionId)
+    if (!stream) childEvents.set(sessionId, stream = [])
+    return stream
+  }
+  const add = (type, data, sessionId) =>
+    streamOf(sessionId).push({ type: 'event', event: { type, data, time: Date.now(), seq: ++state.cursor } })
   const finish = (kind = 'completed') => {
     add('turn/start', { turn: 1 })
     add('assistant/message', { turn: 1, message: { content: [{ type: 'text', text: '结果' }] } })
@@ -44,7 +52,12 @@ export function host() {
       create: ({ workspaceId }) => ({ sessionId: workspaceId === 'w' ? 's' : null }),
       resolveAgent: () => ({ agent }),
       state: () => state,
-      events: () => ({ records: events, cursor: state.cursor }),
+      // subagent 地址读取对应子代理事件流；hasMore 由测试通过 state.hasMore 控制。
+      events: ({ address } = {}) => ({
+        records: address?.kind === 'subagent' ? childEvents.get(address.childSessionId) ?? [] : events,
+        cursor: state.cursor,
+        hasMore: state.hasMore === true,
+      }),
       prompt: (r) => {
         prompts.push(r)
         return { accepted: true }
@@ -59,7 +72,7 @@ export function host() {
     jobs: { list: (id) => jobs.filter((j) => j.owner === id) },
     typertGateway: { getPendingRemoteEvents: () => pending },
   }
-  return { ctx, agent, events, add, finish, state, prompts, children, jobs, pending, items, cancels }
+  return { ctx, agent, events, childEvents, add, finish, state, prompts, children, jobs, pending, items, cancels }
 }
 
 export function titleHost() {
