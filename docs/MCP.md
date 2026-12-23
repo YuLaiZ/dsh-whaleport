@@ -73,14 +73,173 @@
 
 配置完成并重启/重载客户端后，可以通过以下两步确认已经真正连上本机 DSH：
 
-1. 检查客户端的 MCP 工具列表，确认 `whaleport` 下出现了 `workspaces`、`models`、`permissions`、`sessions`、`respond`、`dispatch`、`resume`、`configure`、`stop`、`status`、`wait`、`result` 共 12 个工具。
+1. 检查客户端的 MCP 工具列表，确认 `whaleport` 下出现了 `workspaces`、`models`、`permissions`、`sessions`、`respond`、`dispatch`、`resume`、`configure`、`stop`、`status`、`wait`、`result`、`progress` 共 13 个工具。
 2. 在对话里直接让 AI 帮你“查询一下 DSH 当前有哪些工作区和可用模型”。如果能正确返回列表（`stdio` 模式仅列出工具还不足以说明连上服务），就说明一切就绪。
 
-## 工具参数参考（供开发调试）
+## 完整工具与参数参考
 
-如果你想手动调试 MCP `tools/call` 请求，常见调用格式如下（完整字段和状态说明见 [HTTP API 手册](HTTP-API.md)）：
+### 通用校验规则
 
-1. **派发任务（`dispatch`）**：替换绝对路径、模型和强度后调用，保存返回的 `sessionId`。
+- 所有工具入参均为 JSON 对象，严格拒绝额外字段（`additionalProperties: false`）。
+- 所有字符串参数不得为空或纯空白；单次请求体上限 1 MiB。
+- MCP 单次 `wait` 上限为 30 分钟（`timeoutMs` 整数 `1`–`1800000`）。
+
+### 13 个工具总览
+
+| 工具名 | 用途 | 必填参数 | 可选参数 |
+| --- | --- | --- | --- |
+| `workspaces` | 列出已登记的工作区 | 无 | 无 |
+| `models` | 列出模型路由与支持的推理强度 | 无 | `provider` |
+| `permissions` | 列出权限预设目录，可选查询会话当前权限 | 无 | `sessionId` |
+| `sessions` | 按最近活动轻量列出顶层未归档会话 | 无 | `cwd`, `query`, `limit` |
+| `dispatch` | 新建顶层会话并异步提交任务 | `cwd`, `model`, `prompt` | `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
+| `resume` | 向空闲顶层会话追加新指令 | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
+| `configure` | 运行态修改权限、交互归属、自动转交、模型或推理强度 | `sessionId` + 以下至少一项 | `permission`, `interactionMode`, `autoHandoff`, `model`, `effort` |
+| `stop` | 取消会话当前活跃的根回合 | `sessionId` | 无 |
+| `respond` | 答复或转交一项待决交互 | `sessionId` + 一个定位字段 + 一种动作 | `interactionId`, `callId`, `decision`, `answers`, `selected`, `custom`, `approve`, `feedback`, `cancel`, `handoffToDesktop` |
+| `status` | 只读查看聚合快照与运行期错误 | `sessionId` | 无 |
+| `progress` | 只读查看最新步骤摘要与活跃子代理 | `sessionId` | `limit`, `agentId`, `sinceCursor` |
+| `wait` | 等待回合、子代理与 Workflow 收工或返回待决交互 | `sessionId` | `timeoutMs` |
+| `result` | 只读读取最新状态与最终答复 | `sessionId` | 无 |
+
+### 发现工具：`workspaces` / `models` / `permissions` / `sessions`
+
+#### `workspaces`
+
+无参数（传 `{}`）。返回已登记的 DSH 工作区数组（含 `id`、`path` 及可选 `title`）。
+
+#### `models`
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `provider` | 否 | 非空字符串 | 全部供应商 | 供应商 ID，用于筛选模型目录。 |
+
+#### `permissions`
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `sessionId` | 否 | 非空字符串 | — | 顶层会话 ID。传 `{}` 仅列预设目录；传入时同时查询 `current.preset`（已知非自定义预设另含 `sandbox`、`approval`）。 |
+
+#### `sessions`
+
+按最近活动倒序返回 `{"sessions":[...]}`，不激活冷会话。每项含 `sessionId`、`title`、`cwd`、`running`（宿主根回合布尔值，不等于聚合 `status`）、`updatedAt`，以及内存中尚存的 `interactionMode` / `autoHandoff` 和已挂载会话的 `permission`。
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `cwd` | 否 | 非空字符串 | 不筛选 | 须为会话工作区的绝对根目录路径。 |
+| `query` | 否 | 非空字符串 | 不筛选 | 对标题做大小写不敏感子串匹配。 |
+| `limit` | 否 | 整数 `1`–`100` | `20` | 最多返回的会话数。 |
+
+### 派发与续用工具：`dispatch` / `resume`
+
+#### `dispatch`
+
+新建顶层会话并异步提交任务，回执附带实际接收请求的实例 `profile`（以及 `interactionMode`、`autoHandoff`、`permission`）。
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `cwd` | 是 | 非空字符串 | — | 绝对路径，须恰好匹配一个已登记的工作区根目录。 |
+| `model` | 是 | 非空字符串 | — | `models` 返回的完整 `provider/model` 路由。 |
+| `prompt` | 是 | 非空字符串 | — | 完整任务文本，保留换行与约束。 |
+| `effort` | 否 | 非空字符串 | 模型默认值 | 须为 `model` 支持的推理强度。 |
+| `permission` | 否 | 非空字符串 | 宿主默认 | 取自 `permissions` 的 `options[].value`，禁止 `custom`。 |
+| `title` | 否 | 非空字符串 | 自动摘要 | 固定标题并关闭自动摘要，含前缀最多 80 UTF-8 字节；回执含 `title`、`titleTruncated`。 |
+| `client` | 条件必填 | 非空字符串 | — | 启用「客户端」标题前缀时必填（短名）。 |
+| `interactionMode` | 否 | `"whaleport"` \| `"desktop"` | `"whaleport"` | 控制后续新交互归属；`desktop` 表示当前 DSH 实例界面。 |
+| `autoHandoff` | 否 | 布尔值 | `true` | 控制 `whaleport` 模式下无人领取的交互是否在 60 秒后自动转交当前实例的 DSH 界面。 |
+
+#### `resume`
+
+向空闲、未归档的顶层会话追加新指令并返回回执（附带 `profile`）。
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `sessionId` | 是 | 非空字符串 | — | 顶层会话 ID。 |
+| `prompt` | 是 | 非空字符串 | — | 追加指令文本。 |
+| `model` | 否 | 非空字符串 | 沿用原会话模型 | `models` 返回的完整 `provider/model` 路由。 |
+| `effort` | 否 | 非空字符串 | 模型默认值 / 沿用 | 传 `effort` 时必须同时传 `model`。 |
+| `permission` | 否 | 非空字符串 | 不修改 | 取自 `permissions` 的 `options[].value`，禁止 `custom`。 |
+| `title` | 否 | 非空字符串 | 不修改 | 固定标题并关闭自动摘要，含前缀最多 80 UTF-8 字节。 |
+| `client` | 条件必填 | 非空字符串 | — | 启用「客户端」标题前缀且显式传入 `title` 时必填。 |
+| `interactionMode` | 否 | `"whaleport"` \| `"desktop"` | 保留内存旧值 | 插件重载后内存路由丢失，关心归属时请显式传入。 |
+| `autoHandoff` | 否 | 布尔值 | 保留内存旧值 | 显式传入则覆盖旧值。 |
+
+### 运行态控制工具：`configure` / `stop`
+
+#### `configure`
+
+运行态修改顶层会话配置。**除 `sessionId` 外至少传一项。**
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `sessionId` | 是 | 非空字符串 | — | 目标顶层会话 ID。 |
+| `permission` | 至少一项 | 非空字符串 | 不修改 | 取自 `permissions` 的 `options[].value`，禁止 `custom`。改权限不会自动放行已挂起的请求，之后请重新查看 `pendingDetails`（若挂起的是 PTC `run_code` 工具审批，DSH 宿主切换沙箱模式时可能直接中止原工具调用）。 |
+| `interactionMode` | 至少一项 | `"whaleport"` \| `"desktop"` | 不修改 | 切到 `desktop` 会把该会话下全部 WhalePort 挂起项一次性转交当前实例的 DSH 界面并返回 `handedOffCount`；切回只接管后续新交互。 |
+| `autoHandoff` | 至少一项 | 布尔值 | 保留旧值 | 仅存于内存，插件重载后重置。 |
+| `model` | 至少一项 | 非空字符串 | 不修改 | 完整 `provider/model` 路由；单独传 `model` 时回落至该模型默认强度。 |
+| `effort` | 至少一项 | 非空字符串 | 默认强度 | 目标或当前模型支持的强度；可单独传入以沿用当前模型（会话无模型记录时报错）。 |
+
+`configure` 先校验预设与模型路由（任一失败立即短路，不改权限、不切交互模式、不改自动转交、不转交挂起项），再应用权限。传 `model` / `effort` 时写入根会话的 `model/selection`（不改全局默认），结果中的 `selection` 表示会话已记录的选择：运行中或等待审批时下一 step 生效，空闲时下次 `resume` 生效，不打断当前请求或同一 step 内的重试（重试期要立即换模型仍需先 `stop` 再 `resume`）。
+
+#### `stop`
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `sessionId` | 是 | 非空字符串 | — | 取消当前活跃的根回合（保留排队消息）。 |
+
+返回 `accepted: true`，或根回合已空闲/已卸载时返回 `accepted: false` 与 `alreadyIdle: true`；两者都附带最新快照，子代理或 Workflow 仍在运行时不会被取消。
+
+### 待决交互工具：`respond`
+
+使用顶层 `rootSessionId` 作为 `sessionId`。**`interactionId` 与 `callId` 必须二选一；以下 6 组动作必须单选其一。**
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `sessionId` | 是 | 非空字符串 | — | 顶层 `rootSessionId`。 |
+| `interactionId` | 二选一 | 非空字符串 | — | `source: "whaleport"` 的交互 ID。 |
+| `callId` | 二选一 | 非空字符串 | — | 仅用于 `source: "continued"` 的后台提问；不可与 `decision`、`cancel`、`handoffToDesktop` 同时使用。 |
+| `decision` | 动作单选 | `"allow-once"` \| `"reject"` \| `"cancel"` | — | 工具审批决定。 |
+| `approve` | 动作单选 | 布尔值 | — | 批准（`true`）或拒绝（`false`）单个计划或权限题。 |
+| `feedback` | 否 | 非空字符串 | — | 仅当 `approve: false` 时允许附带拒绝反馈。 |
+| `selected` | 动作单选 | 不重复非空字符串数组（≥1 项） | — | 单题选中的原始选项标签；可与 `custom` 组合。 |
+| `custom` | 动作单选 | 非空字符串 | — | 单题自由文本答案；可与 `selected` 组合。 |
+| `answers` | 动作单选 | 对象数组（≥1 项） | — | 每项为 `{id, selected?, custom?}`，`id` 不得重复，且至少含 `selected` 或 `custom` 之一（`additionalProperties: false`）。 |
+| `cancel` | 动作单选 | `true` | — | 取消阻塞提问。 |
+| `handoffToDesktop` | 动作单选 | `true` | — | 将该项单向转交当前实例的 DSH 界面。 |
+
+### 监控与结果工具：`status` / `progress` / `wait` / `result`
+
+#### `status`
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `sessionId` | 是 | 非空字符串 | — | 只读返回聚合快照，不领取交互、不取消 60 秒计时。 |
+
+#### `progress`
+
+只读返回最近落盘的步骤摘要（`turn-start`、`assistant`、`tool-call`、`tool-result`、`job`、`retry`、`turn-end`，单条文本裁剪至 300 字符、总步骤 16 KB）、最新 `cursor` 与 `lastActivityAt`；查根会话时另附活跃子代理 `activeSubagents`（`agentId`、可选 `name` / `label`、`mode`、`state` 为 `running` 或 `waiting-input`，无活跃则省略；已结束的子代理不列出，运行中的 `external` 外部代理因无本地 Session 不会出现，仍可通过 `status` 的 `occupiedSlots` 观测）。
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `sessionId` | 是 | 非空字符串 | — | 目标顶层会话 ID。 |
+| `limit` | 否 | 整数 `1`–`50` | `10` | 最多返回的步骤条数。 |
+| `agentId` | 否 | 非空字符串 | 查根会话 | 取自 `activeSubagents`，钻取单个子代理；不属于该树、`external` 或目录不可读时返回错误。 |
+| `sinceCursor` | 否 | 非负整数 | 不筛选 | 只取游标之后的步骤（仅覆盖最近有限窗口）；无法覆盖或发生裁剪时 `truncated: true`。 |
+
+#### `wait`
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `sessionId` | 是 | 非空字符串 | — | 只有 `wait` 返回 `input-required` 且带该 `interactionId` 时才算领取交互并停止 60 秒计时。 |
+| `timeoutMs` | 否 | 整数 `1`–`1800000` | `30000` | 单次等待预算上限 30 分钟；客户端工具超时应大于 `timeoutMs`。 |
+
+#### `result`
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `sessionId` | 是 | 非空字符串 | — | 只读，与 `status` 相同，有最终答复时包含 `reply`。 |
+
+### 调试调用示例
 
 ```json
 {
@@ -96,15 +255,13 @@
 }
 ```
 
-2. **查询或等待（`status` / `wait`）**：`wait` 的客户端工具超时应大于参数中的 `timeoutMs`；超时后用同一 `sessionId` 再次等待即可。
-
 ```json
 {"name":"wait","arguments":{"sessionId":"session-example","timeoutMs":30000}}
 ```
 
-3. **读取结果或续用（`result` / `resume`）**：`result` 读取最新快照，需要追加新指令时才调用 `resume`。
-
-4. **定位、改配置或停止（`sessions` / `configure` / `stop`）**：回执丢失或并发多任务时用 `sessions` 定位原会话（不激活冷会话）；运行中用 `configure` 改权限、交互归属或自动转交（至少传一项）；用 `stop` 取消当前活跃回合。
+```json
+{"name":"progress","arguments":{"sessionId":"session-example","limit":10}}
+```
 
 ```json
 {"name":"sessions","arguments":{"query":"评审","limit":10}}
@@ -115,19 +272,21 @@
 ```
 
 ```json
-{"name":"stop","arguments":{"sessionId":"session-example"}}
+{"name":"configure","arguments":{"sessionId":"session-example","effort":"high"}}
 ```
 
-`configure` 先应用权限，失败则立即终止且不改交互模式、不改自动转交、不转交挂起项；切到 `desktop` 会把该会话下全部 WhalePort 挂起项一次性转交当前实例的 DSH 界面并返回 `handedOffCount`；改权限不会自动放行已挂起的请求，之后请重新查看 `pendingDetails`（若挂起的是 PTC `run_code` 工具审批，DSH 宿主切换沙箱模式时可能直接中止原工具调用）。`stop` 返回 `accepted: true`，或根回合已空闲/已卸载时返回 `accepted: false` 与 `alreadyIdle: true`，两者都附带最新快照，子代理或 Workflow 仍在运行时不会被取消。
-
-**权限与交互**。`permissions` 传 `{}` 列出预设，传 `sessionId` 查询当前权限。`dispatch` 和 `resume` 都接受 `permission`、`title`、`client`、`interactionMode` 和 `autoHandoff`。显式标题关闭自动摘要。新建默认 `whaleport`，可指定 `desktop`，续用省略则保留内存中的路由（插件重载后丢失）。`autoHandoff` 控制 `whaleport` 模式下无人领取的交互是否在 60 秒后自动转交界面：新建默认 `true`，`resume` 和 `configure` 省略保留旧值；只有 `wait` 返回该交互才停止计时，`status`、`result`、`sessions` 保持只读。派发与续用回执带实际接收请求的实例 `profile`，重开原会话时按 `profile` + `sessionId` 查 `status`。
-
-先检查 `isError`。`content[0].text` 在失败时为错误文本，成功时为 JSON 字符串。提交中断先核实投递情况。遇到 `input-required`，检查 `pendingDetails` 的来源和授权。下例把一项 WhalePort 请求转交该实例的 DSH 界面。
+```json
+{"name":"stop","arguments":{"sessionId":"session-example"}}
+```
 
 ```json
 {"name":"respond","arguments":{"sessionId":"session-example","interactionId":"interaction-example","handoffToDesktop":true}}
 ```
 
-`continued` 用 `callId` 回答。来源为 `desktop` 时，请在该实例的 DSH 界面中处理。处理后继续 `wait`。
+### 响应信封与核心规则
 
-**错误透传**。`status`、`wait`、`result` 原样透传 DSH 的错误原文与字段：回合终态失败放在 `error`（`message`、`code`、HTTP `status`、`providerRetryAfterMs`、`requestId`、`offloadImages`）；宿主仍在重试或子代理失败而根回合继续运行时，快照保持真实 `running` 并附带 `runtimeErrors`（含来源 `sessionId`、`isSubagent`、`retrying` 等），`wait` 遇到未通知过的错误会立即返回。不要仅凭 429 认定额度耗尽，要结合原文判断；确认后告知受影响的会话、模型和状态并询问下一步，保留原会话，未经用户决定不重试、不切模型/供应商/账户、不降推理强度、不重新派发或自行接管。宿主仍在重试时不可直接 `resume`；用户要暂停只 `stop`；仅当用户明确要求切换模型继续时，先 `stop` 确认可续用再 `resume`。MCP 单次 `wait` 上限 30 分钟（`timeoutMs` 最大 `1800000`）。完整参数和回执见 [HTTP API 手册](HTTP-API.md)。
+先检查 `isError`。`content[0].text` 在失败时为错误文本，成功时为 JSON 字符串。提交中断先核实投递情况。遇到 `input-required`，检查 `pendingDetails` 的来源和授权；`continued` 用 `callId` 回答，来源为 `desktop` 时请在该实例的 DSH 界面中处理。处理后继续 `wait`。
+
+**60 秒自动转交**：`autoHandoff` 控制 `whaleport` 模式下无人领取的交互是否在 60 秒后自动转交当前实例的 DSH 界面：新建默认 `true`，`resume` 和 `configure` 省略保留旧值；只有 `wait` 返回该交互才停止计时，`status`、`result`、`sessions`、`progress` 保持只读。交互领取与自动转交时序图见 [HTTP API 手册](HTTP-API.md#权限标题与接管)。
+
+**错误透传**：`status`、`wait`、`result` 原样透传 DSH 的错误原文与字段：回合终态失败放在 `error`（`message`、`code`、HTTP `status`、`providerRetryAfterMs`、`requestId`、`offloadImages`）；宿主仍在重试或子代理失败而根回合继续运行时，快照保持真实 `running` 并附带 `runtimeErrors`（含来源 `sessionId`、`isSubagent`、`retrying` 等），`wait` 遇到未通知过的错误会立即返回。不要仅凭 429 认定额度耗尽，要结合原文判断；确认后告知受影响的会话、模型和状态并询问下一步，保留原会话，未经用户决定不重试、不切模型/供应商/账户、不降推理强度、不重新派发或自行接管。宿主仍在重试时不可直接 `resume`；用户要暂停只 `stop`；仅当用户明确要求切换模型继续时，先 `stop` 确认可续用再 `resume`。完整回执与快照字段表见 [HTTP API 手册](HTTP-API.md#回执和状态)。

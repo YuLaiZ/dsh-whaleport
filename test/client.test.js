@@ -675,7 +675,7 @@ test('接入方式切换保留端口草稿和 MCP 传输方式，HTTP API 独立
   assert.match(panel.textContent, /17431\/v1.*Bearer.*调用示例.*curl -X POST.*接口列表.*dispatch.*HTTP API Skill/s)
   assert.deepEqual([...panel.querySelectorAll('.wp-api-doc code')].map((c) => c.textContent), [
     'workspaces', 'models', 'permissions', 'sessions', 'dispatch', 'resume', 'configure', 'stop',
-    'respond', 'status', 'wait', 'result',
+    'respond', 'status', 'progress', 'wait', 'result',
   ])
   assert.match(panel.querySelector('.wp-api-doc').textContent, /\[autoHandoff\].*\[autoHandoff\].*单次最长 30 分钟/s)
   assert.match(panel.textContent, /configure 至少传一项/)

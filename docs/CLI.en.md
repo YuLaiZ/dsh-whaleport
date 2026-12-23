@@ -65,38 +65,200 @@ whaleport workspaces
 whaleport models [--provider ID]
 whaleport permissions [SESSION]
 whaleport sessions [--cwd DIR] [--query TEXT] [--limit N]
-whaleport respond SESSION (--interaction-id ID | --call-id ID) ACTION
 whaleport dispatch --model PROVIDER/MODEL [--cwd DIR] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
 whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
-whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff]
+whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--model PROVIDER/MODEL] [--effort LEVEL]
 whaleport stop SESSION
 whaleport status SESSION
+whaleport progress SESSION [--limit N] [--agent CHILD_ID] [--since-cursor N]
 whaleport result SESSION
 whaleport wait SESSION [--timeout-ms MS | --until-done]
+whaleport respond SESSION (--interaction-id ID | --call-id ID) ACTION
 whaleport install cli|whaleport-cli|whaleport-mcp|whaleport-http
 whaleport mcp [--profile NAME]
 ```
 
-- `--cwd` defaults to the current directory (relative paths are resolved to absolute) and must match a registered workspace root. The CLI does not search parent directories.
-- Omit `--prompt` to supply UTF-8 task text via a pipe or here-document.
-- Omit `--model` on `resume` to keep the session's current model selection.
-- `--timeout-ms` accepts `1` to `86,400,000` ms (24 hours, default `30,000`). This is the total wait budget for `wait`, `dispatch --wait`, and `resume --wait`. The CLI waits up to 240 seconds per request and automatically continues waiting on the same session if a request times out with budget remaining; HTTP and MCP keep a 30-minute limit per request.
-- `--until-done` has no time limit and waits until the session settles, needs input, or reports a runtime error that needs attention. It is mutually exclusive with `--timeout-ms` and requires `wait`, `dispatch --wait`, or `resume --wait`.
-- `install` installs one component at a time. Existing Skill links pointing to the right source are reused; conflicting targets are left untouched.
-- `mcp` starts the [MCP stdio server](MCP.en.md#stdio). Copy the client configuration again if DSH or the plugin directory moves.
+## Global options and built-in commands
 
-## Session options and responses
+| Option / command | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `--profile <NAME>` (or `--profile=<NAME>`) | No | Letters, digits, `.`, `_`, `-` | Sole running instance | May appear before or after the subcommand. Required when multiple instances run; never falls back to another instance. |
+| `--help` / `-h` / `help` | — | Built-in | — | Print CLI help text. |
+| `--version` | — | Built-in | — | Print the CLI version. |
+| `install <component>` | — | `cli` \| `whaleport-cli` \| `whaleport-mcp` \| `whaleport-http` | — | Installs one component at a time. Existing Skill links pointing to the right source are reused; conflicting targets are left untouched. |
+| `mcp [--profile NAME]` | — | Built-in | — | Start the [MCP stdio server](MCP.en.md#stdio). Copy the client config again if DSH or the plugin directory moves. |
 
-Both `dispatch` and `resume` accept these options.
+## Operations and full parameter tables
 
-- `--permission PRESET` takes an `options[].value` from `permissions`. Omit it for host policy. You cannot set `custom`. Inspect `current.preset` with `whaleport permissions SESSION`.
-- `--title TEXT` pins the title and disables automatic summaries. Check `title` and `titleTruncated` on the receipt. The prefix defaults to `[WPort]`. Select multiple tags in the fixed order WPort → Client → Method. With all three selected, `--client Codex` gives `[WPort][Codex][CLI]`. Allow 80 UTF-8 bytes including the prefix.
-- When the Client prefix is enabled, `dispatch` and `resume` with an explicit `--title` require a short `--client` name. You can omit it on `resume` without a title.
-- `--interaction-mode whaleport|desktop` routes future interactions. New sessions default to `whaleport`. Omit on resume to keep the current in-memory route (lost after a plugin reload, so pass it again when it matters).
-- `--auto-handoff | --no-auto-handoff` controls whether an unclaimed interaction hands off to the DSH interface for this instance after 60 seconds. New `whaleport` sessions default to on; `resume` and `configure` keep the old value when omitted and override it when passed. Only a `wait` that returns the interaction stops the timer; `status`, `result`, and `sessions` stay read-only. Pass `--no-auto-handoff` when the user says only the main agent may handle interactions.
-- Receipts include `profile` (the instance that actually took the request) plus `interactionMode`, `autoHandoff`, and `permission`. To reopen the session later, call `status` with that `profile` and the `sessionId`.
+All 13 operation commands print JSON to `stdout`.
 
-On `input-required`, inspect `pendingDetails` and use the root session ID. Use `--interaction-id` for `whaleport` and `--call-id` for `continued` answers only. For `desktop` items, inspect and respond in the DSH interface for this instance. Verify `toolName` and `toolArgumentsPreview` and act only within authorization. Choose one action per request.
+### Discovery: `workspaces` / `models` / `permissions` / `sessions`
+
+#### `workspaces`
+
+No parameters. Returns the registered DSH workspaces array (`id`, `path`, and optional `title`).
+
+#### `models`
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `--provider ID` | No | Non-empty string | All providers | Filter models and supported reasoning efforts to one provider. |
+
+#### `permissions`
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `SESSION` | No | Positional (top-level session ID) | — | Omit to list available presets only; pass to also read `current.preset` (`sandbox` and `approval` for known non-custom presets). |
+
+#### `sessions`
+
+Lists recent top-level, unarchived sessions of one instance by last activity without activating cold ones. Each item has `sessionId`, `title`, `cwd`, `running` (the host's root boolean, not the aggregated `status`), `updatedAt`, plus `interactionMode` / `autoHandoff` while held in memory and `permission` when mounted. Subagent, side, and archived sessions are excluded.
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `--cwd DIR` | No | Path string | Unfiltered | Relative paths resolve to absolute and must equal the session workspace path. |
+| `--query TEXT` | No | Non-empty string | Unfiltered | Case-insensitive substring match against session titles. |
+| `--limit N` | No | Integer `1`–`100` | `20` | Maximum number of sessions to return. |
+
+### Dispatch and follow-up: `dispatch` / `resume`
+
+#### `dispatch`
+
+Creates a new top-level session and submits the task asynchronously. The receipt includes `profile` (the instance that actually took the request) plus `interactionMode`, `autoHandoff`, and `permission`. Reopen the session later with `status` using that `profile` and `sessionId`.
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `--model PROVIDER/MODEL` | Yes | Non-empty string | — | Full `provider/model` route returned by `models`. |
+| `--cwd DIR` | No | Path string | Current directory | Relative paths resolve to absolute and must match a registered workspace root (parent directories are not searched). |
+| `--effort ID` | No | Non-empty string | Model default | Must be supported by `--model`. |
+| `--permission PRESET` | No | `options[].value` from `permissions` | Host default | Cannot set `custom`. Pass `read-only` explicitly for read-only reviews. |
+| `--title TEXT` | No | Non-empty string | Auto summary | Pins the title and disables automatic summaries; up to 80 UTF-8 bytes including prefix. Receipt includes `title` and `titleTruncated`. |
+| `--client NAME` | Conditional | Non-empty string | — | Prefix defaults to `[WPort]` in fixed order WPort → Client → Method. Required when the Client prefix is enabled. With all three selected, `--client Codex` produces `[WPort][Codex][CLI]`. |
+| `--interaction-mode` | No | `whaleport` \| `desktop` | `whaleport` | Routes future approvals and questions; `desktop` means the DSH interface for this instance. |
+| `--auto-handoff` / `--no-auto-handoff` | No | Boolean flags (mutually exclusive) | `--auto-handoff` | Hands an unclaimed `whaleport` interaction to the DSH interface for this instance after 60 seconds. Only a `wait` returning that interaction stops the timer; `status`, `result`, `sessions`, and `progress` stay read-only. Pass `--no-auto-handoff` when only the main agent may handle interactions. |
+| `--prompt TEXT` | Conditional | UTF-8 string | Read from `stdin` | Omit to pass task text via pipe or here-document. Errors if omitted and `stdin` is a TTY. |
+| `--wait` | No | Boolean flag | `false` | Writes receipt to `stderr`, then waits and writes result to `stdout`. |
+| `--timeout-ms MS` | No | Integer `1`–`86,400,000` | `30,000` | Requires `--wait`; up to 24 hours total, mutually exclusive with `--until-done`. The CLI waits up to 240 seconds per slice and continues automatically (HTTP and MCP keep a 30-minute limit per request). |
+| `--until-done` | No | Boolean flag | `false` | Requires `--wait`; mutually exclusive with `--timeout-ms`. Waits without time limit until the session settles, needs input, or reports a runtime error. |
+
+#### `resume`
+
+Appends a message to an idle, unarchived top-level session and returns a receipt (also carrying `profile`).
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `SESSION` | Yes | Positional (top-level session ID) | — | Target session ID. |
+| `--model PROVIDER/MODEL` | No | Non-empty string | Current session model | Explicit route from `models`. |
+| `--effort ID` | No | Non-empty string | Model default / current | Requires `--model` when provided. |
+| `--permission PRESET` | No | `options[].value` from `permissions` | Unchanged | Cannot set `custom`. Check `current.preset` with `whaleport permissions SESSION`. |
+| `--title TEXT` | No | Non-empty string | Unchanged | Pins the title and disables automatic summaries; up to 80 UTF-8 bytes including prefix. |
+| `--client NAME` | Conditional | Non-empty string | — | Required when the Client prefix is enabled and `--title` is explicitly passed; optional on plain `resume`. |
+| `--interaction-mode` | No | `whaleport` \| `desktop` | Keep in-memory route | Lost after plugin reload; pass again when it matters. |
+| `--auto-handoff` / `--no-auto-handoff` | No | Boolean flags (mutually exclusive) | Keep old value | Explicit flag overrides the previous value. |
+| `--prompt TEXT` | Conditional | UTF-8 string | Read from `stdin` | Omit to read from `stdin`. Errors if omitted and `stdin` is a TTY. |
+| `--wait` | No | Boolean flag | `false` | Prints receipt on `stderr`, then waits and prints result on `stdout`. |
+| `--timeout-ms MS` | No | Integer `1`–`86,400,000` | `30,000` | Requires `--wait`; mutually exclusive with `--until-done`. |
+| `--until-done` | No | Boolean flag | `false` | Requires `--wait`; mutually exclusive with `--timeout-ms`. |
+
+### Runtime control: `configure` / `stop`
+
+#### `configure`
+
+Changes the permission, interaction routing, auto-handoff, model, or reasoning effort of a top-level session while it runs. **Pass at least one option besides `SESSION`.**
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `SESSION` | Yes | Positional (top-level session ID) | — | Target top-level session. |
+| `--permission PRESET` | At least one | `options[].value` from `permissions` | Unchanged | Cannot set `custom`. Never approves a pending request: re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). Persists with the DSH root session only. |
+| `--interaction-mode` | At least one | `whaleport` \| `desktop` | Unchanged | Memory only. Switching to `desktop` hands every WhalePort-held pending item of that session to the DSH interface for this instance once, regardless of `autoHandoff`, and returns `handedOffCount`. Switching back only takes over new interactions. |
+| `--auto-handoff` / `--no-auto-handoff` | At least one | Boolean flags (mutually exclusive) | Keep old value | Memory only; resets on plugin reload. |
+| `--model PROVIDER/MODEL` | At least one | Non-empty string | Unchanged | Full `provider/model` from `models`; `--model` alone falls back to that model's default effort. |
+| `--effort LEVEL` | At least one | Non-empty string | Default effort | Must be supported by the target or current model; `--effort` alone keeps the session's current model (errors when none is recorded). |
+
+Execution order: validate the preset and model route first (any failure short-circuits without touching permission, interaction mode, auto-handoff, or pending items) → apply permission (failure stops at once) → write root session `model/selection` (never the global default) → update interaction mode and auto-handoff → if switching to `desktop`, hand off pending items once. The receipt's `selection` is the choice recorded for the session: it applies to the next step while running or waiting for input, and to the next `resume` when idle, without interrupting the running request or a same-step retry (to switch models during a retry, still `stop` then `resume`).
+
+#### `stop`
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `SESSION` | Yes | Positional (top-level session ID) | — | Missing sessions error; subagent and side session IDs are rejected. |
+
+Cancels the active root turn and keeps queued messages. Returns `accepted: true` when the host took the cancel, or `accepted: false` with `alreadyIdle: true` when the root turn was idle or unloaded (even if subagents or workflows still run, `stop` does not cancel them). Both include the latest aggregated snapshot; check `status` and `activeChildren` before reporting everything stopped. Because queued messages are kept, a new turn may already have started after a cancel, so never resend `stop` blindly after a lost receipt.
+
+### Monitoring and results: `status` / `progress` / `result` / `wait`
+
+#### `status`
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `SESSION` | Yes | Positional (top-level session ID) | — | Read-only snapshot; never claims interactions or cancels the 60-second timer. |
+
+#### `progress`
+
+Reads the latest persisted step summaries of the top-level session (or of one subagent named by `--agent`) without claiming interactions, cancelling the 60-second handoff timer, or activating cold sessions.
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `SESSION` | Yes | Positional (top-level session ID) | — | Target top-level session. |
+| `--limit N` | No | Integer `1`–`50` | `10` | Maximum number of steps to return. |
+| `--agent CHILD_ID` | No | Non-empty string | Root session | Must belong to this root's tree (take it from `activeSubagents`). `external` agents without a local log, unreadable catalogs, and IDs outside the tree error. |
+| `--since-cursor N` | No | Non-negative integer | Unfiltered | Returns only steps after an earlier `cursor`, within the recent window only. |
+
+Returns `sessionId`, `agentId`, `cursor`, `lastActivityAt` (omitted when empty), `steps`, and `truncated`; only a root query adds `activeSubagents` (omitted when none), each with `agentId`, optional `name` and `label`, `mode`, and `state` (`running` or `waiting-input`). Finished subagents are omitted, and running `external` agents never appear because they have no local Session (watch `occupiedSlots` in `status` for them). Each text is clipped to 300 characters and the list to 16 KB by dropping oldest steps; `truncated: true` reports clipping, a cut beyond `--limit`, or a window that could not reach back to `--since-cursor` (gap-free event consumption is not promised). Events land per step, so a long thought or pending command shows as no new step rather than partial output.
+
+Step types: `turn-start`, `assistant` (`text`), `tool-call` (`tool`, `summary`), `tool-result` (`tool`, or `callId` when its call lies outside the window; `isError`, `summary`), `job` (`kind`, `status`, `summary`), `retry` (`retry`, optional `errorCode` and `summary`), and `turn-end` (`reason`, optional `summary`).
+
+#### `result`
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `SESSION` | Yes | Positional (top-level session ID) | — | Read-only; same as `status`, including `reply` when available. |
+
+#### `wait`
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `SESSION` | Yes | Positional (top-level session ID) | — | Only a `wait` returning `input-required` with that `interactionId` claims the interaction and stops the 60-second timer. |
+| `--timeout-ms MS` | No | Integer `1`–`86,400,000` | `30,000` | Total wait budget (up to 24 hours); mutually exclusive with `--until-done`. The CLI waits up to 240 seconds per slice and continues automatically. |
+| `--until-done` | No | Boolean flag | `false` | Waits without time limit until the session settles, needs input, or reports a runtime error; mutually exclusive with `--timeout-ms`. |
+
+CLI long-wait slicing flow:
+
+```mermaid
+flowchart TD
+    A["Start CLI long wait"] --> B["Send HTTP wait (up to 240s slice)"]
+    B --> C{"Returned status"}
+    C -->|"timeout"| D{"Budget reached or --until-done"}
+    D -->|"Not reached"| B
+    D -->|"Reached"| E["Return timeout"]
+    C -->|"input-required"| F["Return approval or question at once"]
+    C -->|"runtimeErrors non-empty"| G["Return full error details at once"]
+    C -->|"completed"| H["Return final result"]
+    C -->|"failed / unknown"| I["Return failed or unknown state"]
+    C -->|"Connection error"| J["Report connection error"]
+```
+
+### Interactions: `respond`
+
+On `input-required`, inspect `pendingDetails` and use the root session ID. For `desktop` items, inspect and respond in the DSH interface for this instance. Verify `toolName` and `toolArgumentsPreview` and act only within authorization. Check `settled` and continue with `wait`.
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `SESSION` | Yes | Positional (`rootSessionId`) | — | Must not conflict with `sessionId` inside `--stdin` JSON. |
+| `--interaction-id ID` | One of two | Non-empty string | — | For `source: "whaleport"`; mutually exclusive with `--call-id`. |
+| `--call-id ID` | One of two | Non-empty string | — | Only for `source: "continued"` background questions; cannot combine with `--decision`, `--cancel`, or `--handoff-to-desktop`. |
+| `--decision` | One action | `allow-once` \| `reject` \| `cancel` | — | Tool approval decision. |
+| `--approve` | One action | Boolean flag | — | Approve one plan or permission question; mutually exclusive with `--reject-plan`. |
+| `--reject-plan` | One action | Boolean flag | — | Decline one plan or permission question; mutually exclusive with `--approve`. |
+| `--feedback TEXT` | No | Non-empty string | — | Only for feedback when declining a plan; requires `--reject-plan`. Permission questions do not accept feedback text. |
+| `--selected LABEL` | One action | String (repeatable) | — | One or more unique exact labels for a single question; may combine with `--custom`. |
+| `--custom TEXT` | One action | Non-empty string | — | Free-text answer for a single question; may combine with `--selected`. |
+| `--answers-json JSON` | One action | JSON array string | — | Array of answers covering each question `id` once. |
+| `--cancel` | One action | Boolean flag | — | Cancel a blocking question. |
+| `--handoff-to-desktop` | One action | Boolean flag | — | Transfer this interaction to the DSH interface for this instance once. |
+| `--stdin` | No | Boolean flag | `false` | Merge a JSON object from `stdin`, overriding matching options; errors if `stdin` is a TTY. |
+
+## Common examples
 
 ```sh
 whaleport respond SESSION --interaction-id ID --decision reject
@@ -107,20 +269,13 @@ whaleport respond SESSION --interaction-id ID --handoff-to-desktop
 whaleport respond SESSION --interaction-id ID --stdin <<'JSON'
 {"answers":[{"id":"a","selected":["A"]},{"id":"b","custom":"Line 1\nLine 2"}]}
 JSON
-```
 
-Tool approvals accept `--decision allow-once|reject|cancel`. For one plan or permission question use `--approve` or `--reject-plan`. Add `--feedback` only for declined plans. `--cancel` cancels a blocking question. `--answers-json` takes an answer array. `--stdin` takes a JSON object overriding matching options with no conflicting session ID. Check `settled` and continue with `wait`.
-
-## Runtime control and session discovery
-
-- `whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff]` changes the permission, interaction routing, or auto-handoff of a top-level session while it runs; pass at least one. The permission is applied first, and a failure stops at once without touching the interaction mode, auto-handoff, or pending items. Switching to `desktop` hands every WhalePort-held pending item of that session to the DSH interface for this instance once, regardless of `autoHandoff`, and returns `handedOffCount`; switching back only takes over new interactions. Changing the permission never approves an already pending request: re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). `permission` persists with the DSH session; `interactionMode` and `autoHandoff` live only in WhalePort memory and reset on reload.
-- `whaleport stop SESSION` cancels the active root turn and keeps queued messages. It returns `accepted: true` when the host took the cancel, or `accepted: false` with `alreadyIdle: true` when the root turn was idle or unloaded (even if subagents or workflows still run, `stop` does not cancel them). Both include the latest aggregated snapshot, so check `status` and `activeChildren` before reporting that everything stopped. A missing session errors; subagent and side session IDs are rejected. Because queued messages are kept, a new turn may already have started after a cancel, so never resend `stop` blindly after a lost receipt.
-- `whaleport sessions [--cwd DIR] [--query TEXT] [--limit N]` lists recent top-level sessions of one instance by last activity without activating cold ones. `--cwd` must equal the absolute session workspace, `--query` matches titles case-insensitively, and `--limit` is `1` to `100` (default `20`). Each item has `sessionId`, `title`, `cwd`, `running` (the host's root boolean, not the aggregated `status`), `updatedAt`, plus `interactionMode` / `autoHandoff` while held in memory and `permission` when the session is mounted. Subagent, side, and archived sessions are excluded.
-
-```sh
 whaleport sessions --cwd "$PWD" --query review --limit 10
 whaleport configure "$sid" --interaction-mode whaleport --no-auto-handoff
 whaleport configure "$sid" --permission workspace-write
+whaleport configure "$sid" --model zai-coding-cn/glm-5.4 --effort high
+whaleport progress "$sid" --limit 20
+whaleport progress "$sid" --agent CHILD_ID --since-cursor 354
 whaleport stop "$sid"
 ```
 
@@ -134,7 +289,7 @@ All API commands write JSON to `stdout`. `dispatch` and `resume` return immediat
 
 | Exit code | Meaning and action |
 | --- | --- |
-| `0` | Request succeeded. Inspect `status` in the JSON (`accepted`, `running`, `completed`, etc. all exit `0`). |
+| `0` | Request succeeded with no actionable errors (such as `accepted`, or `running` / `completed` with empty `runtimeErrors`). Still inspect `status` in the JSON. |
 | `1` | Invalid arguments, stopped service, or connection error. Check `stderr`. If interrupted mid-send, check DSH before retrying. |
 | `2` | `status`, `result`, `wait`, or `--wait` (as well as snapshots returned by `stop` or `configure`) returned `status` of `failed`, `unknown`, `timeout`, or `input-required`, or returned a non-empty `runtimeErrors` regardless of `status` (for example, the root turn `completed` while a subagent failed). Read `status` and the error fields from `stdout` and handle accordingly. |
 

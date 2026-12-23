@@ -29,21 +29,32 @@ CLI 和 MCP stdio 自动连接唯一运行的实例。多个实例同时运行�
 
 ## 调用路径
 
-```text
-CLI ─────────────────┐
-MCP stdio → CLI ─────┼→ POST /v1/* ─┐
-HTTP client ─────────┘              ├→ operations → DSH
-MCP Streamable HTTP → POST /mcp ────┘
-DSH Settings → /api/whaleport/settings → service / links
+```mermaid
+flowchart LR
+    CLI["CLI (bin/whaleport.mjs)"] --> V1["POST /v1/*"]
+    MCPStdio["MCP stdio (whaleport mcp)"] --> V1
+    HTTP["HTTP client"] --> V1
+    MCPHttp["MCP Streamable HTTP"] --> MCP["POST /mcp"]
+    SettingsUI["DSH Settings UI (src/client.js)"] --> SettingsAPI["/api/whaleport/settings"]
+
+    V1 --> Index["src/index.js + src/tools.js<br/>(认证与 13 工具参数校验)"]
+    MCP --> Index
+    Index --> Core["src/core.js<br/>(operations / titleTracker / errorTracker)"]
+    Core <--> Gate["src/gate.js<br/>(interactionGate + 60s autoHandoff)"]
+    Core --> DSH["DSH Host<br/>(workspaceRegistry / llm / sessionController / subagents / jobs / permissionPresets / userQuestions / typertGateway)"]
+    SettingsAPI --> Local["src/local.js<br/>(连接配置 / 托管脚本 / Skill 链接)"]
 ```
 
-- `src/client.js` 在宿主中加载设置页。`src/index.js` 注册宿主设置路由，管理回环监听、认证和端口。`src/local.js` 处理连接文件路径、托管启动脚本和 Skill 目录链接。macOS 和 Windows 启动脚本共用 `SHIM_VERSION`。只有已安装的脚本需要更新时才递增这个数字。插件加载时将无版本标记的托管脚本视为版本 0，路径有效时只升级旧版本。
-- `bin/whaleport.mjs` 解析 CLI 参数，按需启动 stdio。`src/tools.js` 定义共享参数校验和工具描述。两种 MCP 传输使用同一组工具。
-- `src/core.js` 对接工作区、模型、会话、子代理和 Workflow。通过目标会话的 `agent.model.select/current` 设置并核对模型，避免调用会写入手动新建默认值的 `sessionController.selectModel`。
-
-`src/index.js` 将来源和前缀配置传给 `src/core.js`。派发时先设置会话权限与标题，再于 `prompt` 前登记交互模式，失败恢复原模式。模式只保存在内存中。
-
-`src/core.js` 创建 `src/gate.js` 的 `interactionGate(ctx)`，前置监听 `approval/request` 和 `user-questions/request`。按根会话路由，接管时登记待决项、异步读取参数预览并唤醒 `wait`。`status` 合并这些项、后台提问投影和宿主界面事件。`respond` 按 `interactionId` 在门控层结算或调用 `next()` 转交当前实例的 DSH 界面，按 `callId` 则由核心调用 `userQuestions.answer`。两条问答路径共用 `answerOf`。卸载时取消挂起项、唤醒等待者并移除监听。
+- `src/client.js` 在宿主中加载设置页。`src/index.js` 注册宿主设置路由，管理回环监听、认证和端口，并将来源与标题前缀配置传给 `src/core.js`。`src/local.js` 处理连接文件路径、托管启动脚本和 Skill 目录链接。macOS 和 Windows 启动脚本共用 `SHIM_VERSION`。只有已安装的脚本需要更新时才递增这个数字。插件加载时将无版本标记的托管脚本视为版本 0，路径有效时只升级旧版本。
+- `bin/whaleport.mjs` 解析 CLI 参数，按需启动 stdio，并实现 CLI 长等待分片（单次 HTTP 最长 240 秒，支持最长 24 小时 `--timeout-ms` 与 `--until-done`，与 HTTP/MCP 单次 30 分钟校验分离）。`src/tools.js` 定义 13 个工具的共享参数校验和工具描述，两种 MCP 传输共用同一套定义。
+- `src/core.js` 对接工作区、模型、会话、子代理和 Workflow：
+  - 通过目标会话的 `agent.model.select/current` 设置并核对模型，避免调用会写入手动新建默认值的 `sessionController.selectModel`。
+  - 派发时先设置会话权限与标题，再于 `prompt` 前登记交互模式与 `autoHandoff`，失败恢复原状态。模式与开关只保存在内存中。
+  - `errorTracker` 监听 `llm/retry`、`turn/end`、`turn/start` 和 `session/disposed`，白名单透传宿主 `LlmFailure` 的 6 个字段至 `error` 与 `runtimeErrors`；`wait` 按本次快照精确标记已通知项，避免重复提醒或误标。
+  - `sessions` 基于 `sessionController.list` 轻量列出顶层未归档会话，不激活冷会话；`stop` 仅取消活跃根回合（保留排队消息），区分 `accepted` 与 `alreadyIdle`。
+  - `progress` 只读读取有限事件窗口并按单条 300 字符 / 总量 16 KB 硬裁剪，查根时附带 `activeSubagents`（不含无本地日志的 `external` 代理），支持 `agentId` 钻取和有限窗口 `sinceCursor`。
+  - `configure` 与 `send()` 共用会话级 `submitting` 互斥锁，前置校验权限预设与 `verify()` 模型路由（失败立即短路），写入根会话 `model/selection`（不改全局默认），切 `desktop` 时一次性转交挂起项并返回 `handedOffCount`。
+- `src/core.js` 创建 `src/gate.js` 的 `interactionGate(ctx)`，前置监听 `approval/request` 和 `user-questions/request`。按根会话路由，接管时登记待决项、异步读取参数预览、启动 60 秒 `autoHandoff` 独立计时并唤醒 `wait`。`claim()` 仅在外部 `wait` 返回 `input-required` 时标记领取并停止计时，`status`、`result`、`sessions`、`progress` 保持只读。`status` 合并这些项、后台提问投影和宿主界面事件。`respond` 按 `interactionId` 在门控层结算或调用 `next()` 转交当前实例的 DSH 界面，按 `callId` 则由核心调用 `userQuestions.answer`。两条问答路径共用 `answerOf`。卸载时取消挂起项、唤醒等待者并移除监听。
 
 ## 兼容与验证
 
@@ -51,4 +62,4 @@ DSH Settings → /api/whaleport/settings → service / links
 
 测试用模拟宿主和 jsdom 检查插件，并通过真实回环连接和子进程验证 CLI 和 MCP。打包脚本将 tgz 写入 `dist/`，在临时 HOME 和空缓存中离线安装，核对文档、资源、重复安装及模拟升级。
 
-接口变更时同步更新[双语手册](HTTP-API.md)、受影响的 Skill 和[变更记录](../CHANGELOG.md)。
+接口变更时同步更新 [CLI 手册](CLI.md)、[MCP 手册](MCP.md)、[HTTP API 手册](HTTP-API.md)、受影响的 Skill 和[变更记录](../CHANGELOG.md)。

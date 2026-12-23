@@ -40,31 +40,62 @@ test('三套 Skill 各自包含全部引用，HTTP 和 MCP 参数示例符合工
   }
 })
 
-test('双语指南同步 12 个操作、运行态控制、自动转交与错误透传', () => {
+test('双语指南同步 13 个操作、运行态控制、自动转交、进展查看、模型热改与错误透传', () => {
   const names = tools.map((t) => t.name)
-  assert.equal(names.length, 12)
+  assert.equal(names.length, 13)
   for (const suffix of ['.md', '.en.md']) {
     const zh = suffix === '.md'
     const readme = read('README' + suffix)
-    assert.match(readme, zh ? /12 个核心操作/ : /twelve operations/)
-    assert.doesNotMatch(readme, /9 个核心操作|nine operations/)
+    assert.match(readme, zh ? /13 个核心操作/ : /thirteen operations/)
+    assert.doesNotMatch(readme, /9 个核心操作|12 个核心操作|nine operations|twelve operations/)
     for (const name of names) assert.ok(readme.includes(name), 'README' + suffix + ' ' + name)
-    for (const term of ['autoHandoff', '--until-done', 'runtimeErrors', 'providerRetryAfterMs', 'profile', zh ? '60 秒' : '60 seconds'])
+    for (const term of ['autoHandoff', '--until-done', 'runtimeErrors', 'providerRetryAfterMs', 'profile', 'activeSubagents',
+      'selection', 'external', zh ? '60 秒' : '60 seconds'])
       assert.ok(readme.includes(term), 'README' + suffix + ' ' + term)
     for (const file of ['docs/CLI', 'docs/HTTP-API', 'docs/MCP']) {
       const guide = read(file + suffix)
       for (const name of names) assert.ok(guide.includes(name), file + suffix + ' ' + name)
-      for (const term of ['autoHandoff', 'runtimeErrors', 'providerRetryAfterMs', 'alreadyIdle', 'handedOffCount', 'profile'])
+      for (const term of ['autoHandoff', 'runtimeErrors', 'providerRetryAfterMs', 'alreadyIdle', 'handedOffCount', 'profile',
+        'progress', 'activeSubagents', 'selection', 'external', 'truncated'])
         assert.ok(guide.includes(term), file + suffix + ' ' + term)
-      assert.doesNotMatch(guide, zh ? /九个操作|共 9 个工具/ : /Nine operations|nine tools/)
+      assert.doesNotMatch(guide, zh ? /九个操作|十二个操作|共 9 个工具|共 12 个工具/ : /Nine operations|nine tools|Twelve operations|twelve tools|all 12 tools/)
     }
     const cli = read('docs/CLI' + suffix)
-    for (const term of ['--auto-handoff', '--no-auto-handoff', '--until-done', zh ? '86400000' : '86,400,000'])
+    for (const term of ['--auto-handoff', '--no-auto-handoff', '--until-done', '--agent', '--since-cursor',
+      zh ? '86400000' : '86,400,000'])
       assert.ok(cli.includes(term), 'docs/CLI' + suffix + ' ' + term)
     const http = read('docs/HTTP-API' + suffix)
     for (const term of ['message', 'code', 'status', 'providerRetryAfterMs', 'requestId', 'offloadImages'])
       assert.ok(http.includes(term), 'docs/HTTP-API' + suffix + ' error.' + term)
   }
+})
+
+test('三套 Skill 与 CLI 参考覆盖进展查看、模型热改与已转交旧审批的接管规则', () => {
+  for (const kind of ['cli', 'mcp', 'http']) {
+    const dir = 'skills/whaleport-' + kind
+    const skill = read(dir + '/SKILL.md')
+    const flows = read(dir + '/references/session-workflows.md')
+    for (const text of [skill, flows]) {
+      assert.match(text, /## Take over a handed-off approval/)
+      assert.match(text, /accepted: true/)
+      assert.match(text, /occupiedSlots > 0/)
+      assert.match(text, /progress/)
+    }
+    // 核心规则在 SKILL.md，详细步骤在 session-workflows.md；红线与 selection 语义保持不变。
+    assert.match(skill, /only on the user's explicit decision/)
+    assert.match(skill, /same-step retry/)
+    assert.match(skill, /cannot guarantee/)
+    assert.match(flows, /activeSubagents/)
+    assert.match(flows, kind === 'cli' ? /--since-cursor/ : /sinceCursor/)
+    assert.match(flows, /queued message/)
+  }
+  // 退出码 2 与只读说明对齐 docs/CLI：不再限定 running，并注明含 stop/configure 快照。
+  const commands = read('skills/whaleport-cli/references/commands.md')
+  const exit2 = commands.split('\n').find((line) => line.startsWith('| 2 |'))
+  assert.match(exit2, /`stop` and `configure`/)
+  assert.match(exit2, /regardless of `status`/)
+  assert.doesNotMatch(commands, /`running` result with/)
+  assert.match(commands, /`sessions` and `progress` are read-only/)
 })
 
 test('帮助、双语指南和三套 Skill 说明多实例选择', () => {

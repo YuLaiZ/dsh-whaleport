@@ -29,26 +29,37 @@ CLI and MCP stdio automatically select the only running instance. With multiple 
 
 ## Request paths
 
-```text
-CLI ─────────────────┐
-MCP stdio → CLI ─────┼→ POST /v1/* ─┐
-HTTP client ─────────┘              ├→ operations → DSH
-MCP Streamable HTTP → POST /mcp ────┘
-DSH Settings → /api/whaleport/settings → service / links
+```mermaid
+flowchart LR
+    CLI["CLI (bin/whaleport.mjs)"] --> V1["POST /v1/*"]
+    MCPStdio["MCP stdio (whaleport mcp)"] --> V1
+    HTTP["HTTP client"] --> V1
+    MCPHttp["MCP Streamable HTTP"] --> MCP["POST /mcp"]
+    SettingsUI["DSH Settings UI (src/client.js)"] --> SettingsAPI["/api/whaleport/settings"]
+
+    V1 --> Index["src/index.js + src/tools.js<br/>(auth & 13-tool validation)"]
+    MCP --> Index
+    Index --> Core["src/core.js<br/>(operations / titleTracker / errorTracker)"]
+    Core <--> Gate["src/gate.js<br/>(interactionGate + 60s autoHandoff)"]
+    Core --> DSH["DSH Host<br/>(workspaceRegistry / llm / sessionController / subagents / jobs / permissionPresets / userQuestions / typertGateway)"]
+    SettingsAPI --> Local["src/local.js<br/>(connection files / managed launchers / Skill links)"]
 ```
 
-- `src/client.js` loads the settings UI in the host. `src/index.js` registers the host settings route and manages loopback, authentication and ports. `src/local.js` handles connection paths, managed CLI launchers, and Skill directory links. Both launchers share `SHIM_VERSION`. Increment it only when installed scripts need an update. WhalePort treats unversioned managed scripts as version 0 and upgrades only older scripts when their paths are valid.
-- `bin/whaleport.mjs` parses CLI arguments and launches stdio on demand. `src/tools.js` defines validation and tool descriptions shared by both MCP transports and the API.
-- `src/core.js` integrates workspaces, models, sessions, subagents and workflows. It selects and checks the target session's model with `agent.model.select/current`. Calling `sessionController.selectModel` would update the default for manually created sessions.
-
-`src/index.js` passes source and prefix settings to `src/core.js`. Submission applies permissions and titles before registering the interaction mode just before `prompt`. Failure restores the prior mode. Routing lives in memory.
-
-`src/core.js` creates `interactionGate(ctx)` from `src/gate.js`. It prepends handlers for `approval/request` and `user-questions/request` and routes by root session. Held items wake `wait` and tool arguments load asynchronously. `status` combines held items, continued question projections and host UI events. For `respond`, the gate settles an `interactionId` or calls `next()` for handoff to the current DSH interface. Core routes a `callId` to `userQuestions.answer`. Both question paths share `answerOf`. Disposal aborts pending items, wakes waiters and removes listeners.
+- `src/client.js` loads the settings UI in the host. `src/index.js` registers the host settings route, manages loopback, authentication, and ports, and passes source and title-prefix settings to `src/core.js`. `src/local.js` handles connection paths, managed CLI launchers, and Skill directory links. Both launchers share `SHIM_VERSION`. Increment it only when installed scripts need an update. WhalePort treats unversioned managed scripts as version 0 and upgrades only older scripts when their paths are valid.
+- `bin/whaleport.mjs` parses CLI arguments, launches stdio on demand, and slices long CLI waits (up to 240 seconds per HTTP request, supporting up to 24 hours via `--timeout-ms` and `--until-done`, separate from the 30-minute per-request limit shared by HTTP and MCP). `src/tools.js` defines shared validation and tool descriptions for all 13 tools across both MCP transports and the HTTP API.
+- `src/core.js` integrates workspaces, models, sessions, subagents, and workflows:
+  - Selects and checks the target session's model with `agent.model.select/current`. Calling `sessionController.selectModel` would update the default for manually created sessions.
+  - Submission applies permissions and titles before registering `interactionMode` and `autoHandoff` just before `prompt`. Failure restores the prior state. Routing and `autoHandoff` live in memory only.
+  - `errorTracker` listens to `llm/retry`, `turn/end`, `turn/start`, and `session/disposed`, passing through the 6 allow-listed `LlmFailure` fields into `error` and `runtimeErrors`. `wait` marks only entries actually included in the returned snapshot so errors report once without false positives.
+  - `sessions` lists top-level unarchived sessions lightly via `sessionController.list` without activating cold ones; `stop` cancels only the active root turn (keeping queued messages) and distinguishes `accepted` from `alreadyIdle`.
+  - `progress` reads a bounded persisted event window read-only, clips entries to 300 characters and 16 KB total, attaches `activeSubagents` on root queries (excluding `external` agents without local logs), and supports `agentId` drill-down plus bounded `sinceCursor`.
+  - `configure` shares the session-level `submitting` lock with `send()`, validates permission presets and `verify()` model routes up front (short-circuiting on failure), writes root `model/selection` without changing the global default, and hands off pending items once when switching to `desktop` (returning `handedOffCount`).
+- `src/core.js` creates `interactionGate(ctx)` from `src/gate.js`. It prepends handlers for `approval/request` and `user-questions/request` and routes by root session. Held items start an independent 60-second `autoHandoff` timer, load tool arguments asynchronously, and wake `wait`. `claim()` stops the timer only when an external `wait` returns `input-required`, keeping `status`, `result`, `sessions`, and `progress` read-only. `status` combines held items, continued question projections, and host UI events. For `respond`, the gate settles an `interactionId` or calls `next()` for handoff to the current DSH interface. Core routes a `callId` to `userQuestions.answer`. Both question paths share `answerOf`. Disposal aborts pending items, wakes waiters, and removes listeners.
 
 ## Compatibility and verification
 
 The plugin requires Node.js ≥22.15.0 and supports DSH `>=0.3.0-rc.1 <0.4.0-0`. When upgrading DSH, check injected services, model resolution, session events, subagent slots, persisted workflow events, settings UI loading, and discovery and launch of the bundled Node.js.
 
-Tests use a simulated host and jsdom to check the plugin. CLI and MCP tests use real loopback connections and subprocesses. The package script writes a tgz to `dist/`, installs offline with a temporary HOME and empty cache, and checks guides, assets, repeated installation and a simulated upgrade.
+Tests use a simulated host and jsdom to check the plugin. CLI and MCP tests use real loopback connections and subprocesses. The package script writes a tgz to `dist/`, installs offline with a temporary HOME and empty cache, and checks guides, assets, repeated installation, and a simulated upgrade.
 
-For API changes update the [bilingual reference](HTTP-API.en.md), affected Skills and [changelog](../CHANGELOG.md).
+For API changes update the [CLI guide](CLI.en.md), [MCP guide](MCP.en.md), [HTTP API guide](HTTP-API.en.md), affected Skills, and [changelog](../CHANGELOG.md).

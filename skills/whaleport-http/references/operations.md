@@ -2,6 +2,26 @@
 
 POST the JSON body to the local base URL followed by /v1/ and the operation name. Replace example paths, selections and session IDs with values from this host.
 
+## Complete parameter reference
+
+Shared rules: `POST /v1/<operation>`, JSON object with `additionalProperties: false`, strings must contain non-whitespace text, max body 1 MiB, single `wait` cap `1`–`1800000` ms.
+
+| Operation | Required | Optional & constraints |
+| --- | --- | --- |
+| `workspaces` | None | None (`{}`) |
+| `models` | None | `provider` (string, filter catalog) |
+| `permissions` | None | `sessionId` (top-level string; omit for catalog only) |
+| `sessions` | None | `cwd` (abs workspace path), `query` (case-insensitive title substring), `limit` (int `1`–`100`, default `20`) |
+| `dispatch` | `cwd`, `model`, `prompt` | `effort` (supported by `model`), `permission` (never `custom`), `title` (≤80 UTF-8 bytes w/ prefix), `client` (required if Client prefix enabled), `interactionMode` (`"whaleport"`\|`"desktop"`, default `"whaleport"`), `autoHandoff` (bool, default `true`) |
+| `resume` | `sessionId`, `prompt` | `model`, `effort` (requires `model`), `permission` (never `custom`), `title` (≤80 UTF-8 bytes), `client` (required if Client prefix enabled & `title` set), `interactionMode` (default keep memory), `autoHandoff` (bool, default keep old) |
+| `configure` | `sessionId` + ≥1 setting | `permission` (never `custom`), `interactionMode` (`"whaleport"`\|`"desktop"`), `autoHandoff` (bool, keep old), `model` (default effort if `effort` omitted), `effort` (alone keeps current model) |
+| `stop` | `sessionId` | None (top-level only; keeps queued messages) |
+| `status` | `sessionId` | None (read-only) |
+| `progress` | `sessionId` | `limit` (int `1`–`50`, default `10`), `agentId` (child from `activeSubagents`; rejects `external`), `sinceCursor` (int ≥`0`, bounded window) |
+| `result` | `sessionId` | None (read-only; includes `reply` when completed) |
+| `wait` | `sessionId` | `timeoutMs` (int `1`–`1800000`, default `30000`) |
+| `respond` | `sessionId` + 1 locator (`interactionId` \| `callId`) + 1 action | `decision` (`"allow-once"`\|`"reject"`\|`"cancel"`), `approve` (bool; `feedback` only if `approve: false`), `selected` (unique non-empty string[] ≥1) and/or `custom`, `answers` (`{id, selected?, custom?}[]`, unique `id`), `cancel` (`true`), `handoffToDesktop` (`true`). `callId` forbids `decision`/`cancel`/`handoffToDesktop`. |
+
 ### workspaces
 
 ```json
@@ -65,10 +85,10 @@ Requires `sessionId` and `prompt`. Omit both model options to keep the current s
 ### configure
 
 ```json
-{"sessionId":"session-123","interactionMode":"whaleport","autoHandoff":false}
+{"sessionId":"session-123","interactionMode":"whaleport","autoHandoff":false,"model":"zai-coding-cn/glm-5.4","effort":"high"}
 ```
 
-Requires `sessionId` plus at least one of `permission`, `interactionMode`, `autoHandoff`; a body with none of them is rejected with HTTP 400 before anything changes. The permission is applied first; if it fails, nothing else changes and no pending item is handed off. Switching to `desktop` hands every WhalePort-held item of that session to the DSH interface for this instance once, regardless of `autoHandoff`, and returns `handedOffCount`. Switching back only takes over new items. Changing the permission never approves a pending request: re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). `permission` persists with the DSH session; `interactionMode` and `autoHandoff` live in WhalePort memory and reset on reload.
+Requires `sessionId` plus at least one of `permission`, `interactionMode`, `autoHandoff`, `model`, `effort`; a body with none of them is rejected with HTTP 400 before anything changes. The preset and the model route are validated before any write; the permission is applied first, and if anything fails nothing else changes and no pending item is handed off. `model` alone falls back to the route's default effort; `effort` alone keeps the current model (HTTP 400 when the session has no recorded model). The choice is written to the session's `model/selection`, never to the global default, and the returned `selection` is that recorded choice: it applies to the next step, or to the next `resume` when the session is idle, without interrupting the running request or a same-step retry. Change the model or effort only on the user's explicit decision; to switch during a retry, `stop` then `resume`. Switching to `desktop` hands every WhalePort-held item of that session to the DSH interface for this instance once, regardless of `autoHandoff`, and returns `handedOffCount`. Switching back only takes over new items. Changing the permission never approves a pending request: re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). `permission` persists with the DSH session; `interactionMode` and `autoHandoff` live in WhalePort memory and reset on reload.
 
 ### stop
 
@@ -101,6 +121,14 @@ Read-only. It never claims a pending interaction and never cancels its 60-second
 ```
 
 Read-only, like `status`.
+
+### progress
+
+```json
+{"sessionId":"session-123","limit":10,"agentId":"session-child","sinceCursor":354}
+```
+
+All fields except `sessionId` are optional; POST it to `/v1/progress`. Read-only: it never claims a pending interaction and never cancels its 60-second handoff timer. `limit` is 1 to 50 (default 10). `agentId` drills into one subagent of the root listed in `activeSubagents`; an ID outside the tree, an `external` agent without a local log, or an unreadable catalog returns HTTP 400. `sinceCursor` returns only steps after an earlier `cursor`, within the recent window. The result has `sessionId`, `agentId`, `cursor`, `lastActivityAt` (omitted when the window is empty), `steps` and `truncated`; only the root query adds `activeSubagents` (omitted when none), each with `agentId`, optional `name` and `label`, `mode`, and `state` of `running` or `waiting-input`. Running `external` agents have no local log and never appear there; read `occupiedSlots` from `status` for them.
 
 ### respond
 
@@ -137,6 +165,14 @@ Use the full `model` value as returned. When choosing a new route, omit `effort`
 ```
 
 Use `requestId` to identify a submission, `sessionId` for subsequent calls, and `profile` to confirm which instance took the request. `selection` shows the session choice checked before sending. A host receipt cannot establish how an upstream provider routed a request.
+
+`progress` returns the latest clipped steps of the root or of one subagent, for example:
+
+```json
+{"sessionId":"session-123","agentId":"session-123","cursor":354,"lastActivityAt":1798017741038,"steps":[{"seq":352,"time":1798017739000,"type":"tool-call","tool":"read","summary":"{\"path\":\"src/core.ts\"}"},{"seq":353,"time":1798017740000,"type":"tool-result","tool":"read","isError":false,"summary":"export function run() {}"},{"seq":354,"time":1798017741038,"type":"assistant","text":"Core entry point located; checking callers next."}],"truncated":false,"activeSubagents":[{"agentId":"session-child","name":"reviewer","label":"Check boundaries","mode":"continuable","state":"running"}]}
+```
+
+Step types: `turn-start` (`turn`), `assistant` (`text`), `tool-call` (`tool`, `summary`), `tool-result` (`tool`, or `callId` when its call lies outside the window; `isError`, `summary`), `job` (`kind`, `status`, `summary`), `retry` (`retry`, optional `errorCode` and `summary`) and `turn-end` (`reason`, optional `summary`). Text is clipped to 300 characters and the list to 16 KB; `truncated: true` reports clipping, a range dropped before `sinceCursor`, or steps beyond `limit`. Pass `cursor` as the next `sinceCursor`; fall back to a plain query when completeness matters. Events land per step, so a long thought or command shows as no new step rather than partial output.
 
 `status` and `result` both return the latest snapshot. `wait` checks for a stable outcome, pending input, a fresh runtime error, or timeout. A timeout includes `sessionId` and `status`, plus `interactionMode`, `autoHandoff` and `permission` when available. Example of a completed snapshot with selected fields shown below.
 
@@ -198,6 +234,6 @@ The same unchanged error is reported once by `wait`; later waits keep waiting wh
 | User intent | Action |
 | --- | --- |
 | Pause the task | Call `stop` if the turn is active, confirm it stopped, keep the session, and end. Never `resume` on your own. |
-| Continue with another model | While the turn is active or retrying, `stop` first, confirm the session is reusable, then `resume` with the requested model. |
+| Continue with another model | While the turn is active or retrying, `stop` first, confirm the session is reusable, then `resume` with the requested model. `configure` with `model` only records the choice for the next step and never interrupts the retry. |
 | Wait for the quota to reset | Keep the session and keep observing only if the user asks. |
 | Resume later on request | Check `status`, confirm the session is reusable, then `resume`. |

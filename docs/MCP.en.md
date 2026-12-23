@@ -4,7 +4,7 @@
 
 Once connected, MCP clients like Claude Code, Cursor, and Codex can hand off tasks to DSH, check progress, and collect answers directly. Keep DSH running, switch to **MCP** under **Connection methods** in DSH Settings → **WhalePort**, pick a transport, and optionally install [MCP Skill](../skills/whaleport-mcp/SKILL.md) so assistants use the tools smoothly.
 
-Both transports expose the exact same twelve tools. For local desktop use, **stdio** is recommended:
+Both transports expose the exact same thirteen tools. For local desktop use, **stdio** is recommended:
 
 | Transport | Best for | Setup |
 | --- | --- | --- |
@@ -73,14 +73,173 @@ Update the configuration and reconnect whenever the port or token changes. This 
 
 After saving your client settings and restarting/reloading the client:
 
-1. Confirm that `whaleport` exposes all 12 tools: `workspaces`, `models`, `permissions`, `sessions`, `respond`, `dispatch`, `resume`, `configure`, `stop`, `status`, `wait`, and `result`.
+1. Confirm that `whaleport` exposes all 13 tools: `workspaces`, `models`, `permissions`, `sessions`, `respond`, `dispatch`, `resume`, `configure`, `stop`, `status`, `wait`, `result`, and `progress`.
 2. Ask your AI assistant to list your current DSH workspaces and available models. If it returns the real list (a tool list alone under `stdio` does not verify DSH connectivity), you are ready to go.
 
-## Tool call reference (for debugging)
+## Full tool and parameter reference
 
-If you are inspecting or testing raw MCP `tools/call` payloads, use the formats below (see the [HTTP API guide](HTTP-API.en.md) for all fields and session states):
+### Shared validation rules
 
-1. **Start a task (`dispatch`)**: Substitute an absolute workspace root, model, and effort, then save the returned `sessionId`.
+- Every tool takes a JSON object and rejects extra properties (`additionalProperties: false`).
+- All string fields must contain non-whitespace text; request bodies are capped at 1 MiB.
+- A single MCP `wait` call is capped at 30 minutes (`timeoutMs` integer `1`–`1800000`).
+
+### Overview of all thirteen tools
+
+| Tool | Purpose | Required | Optional |
+| --- | --- | --- | --- |
+| `workspaces` | List registered workspaces | None | None |
+| `models` | List model routes and supported reasoning efforts | None | `provider` |
+| `permissions` | List permission presets and optionally inspect a session | None | `sessionId` |
+| `sessions` | List top-level unarchived sessions lightly by recent activity | None | `cwd`, `query`, `limit` |
+| `dispatch` | Create a top-level session and submit a task asynchronously | `cwd`, `model`, `prompt` | `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
+| `resume` | Send a new instruction to an idle top-level session | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
+| `configure` | Change permission, routing, auto-handoff, model, or effort at runtime | `sessionId` + at least one | `permission`, `interactionMode`, `autoHandoff`, `model`, `effort` |
+| `stop` | Cancel the active root turn of a session | `sessionId` | None |
+| `respond` | Answer or hand off one pending interaction | `sessionId` + one locator + one action | `interactionId`, `callId`, `decision`, `answers`, `selected`, `custom`, `approve`, `feedback`, `cancel`, `handoffToDesktop` |
+| `status` | Read aggregated snapshot and runtime errors | `sessionId` | None |
+| `progress` | Read latest step summaries and active subagents | `sessionId` | `limit`, `agentId`, `sinceCursor` |
+| `wait` | Wait for turn, subagents, and workflows to settle or request input | `sessionId` | `timeoutMs` |
+| `result` | Read latest status and final reply | `sessionId` | None |
+
+### Discovery: `workspaces` / `models` / `permissions` / `sessions`
+
+#### `workspaces`
+
+No parameters (pass `{}`). Returns registered DSH workspaces (`id`, `path`, and optional `title`).
+
+#### `models`
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `provider` | No | Non-empty string | All providers | Provider ID to filter the model catalog. |
+
+#### `permissions`
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `sessionId` | No | Non-empty string | — | Top-level session ID. Pass `{}` for catalog only; pass a session ID to also read `current.preset` (`sandbox` and `approval` for known non-custom presets). |
+
+#### `sessions`
+
+Returns `{"sessions":[...]}` sorted by recent activity without activating cold sessions. Each item includes `sessionId`, `title`, `cwd`, `running` (the host's root boolean, not aggregated `status`), `updatedAt`, plus `interactionMode` / `autoHandoff` in memory and `permission` when mounted.
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `cwd` | No | Non-empty string | Unfiltered | Absolute registered root path of the session workspace. |
+| `query` | No | Non-empty string | Unfiltered | Case-insensitive substring match against titles. |
+| `limit` | No | Integer `1`–`100` | `20` | Maximum number of sessions to return. |
+
+### Dispatch and follow-up: `dispatch` / `resume`
+
+#### `dispatch`
+
+Creates a top-level session and submits the task asynchronously. The receipt includes `profile`, the instance that actually took the request (plus `interactionMode`, `autoHandoff`, and `permission`).
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `cwd` | Yes | Non-empty string | — | Absolute path matching exactly one registered workspace root. |
+| `model` | Yes | Non-empty string | — | Exact `provider/model` route from `models`. |
+| `prompt` | Yes | Non-empty string | — | Full task text including line breaks and constraints. |
+| `effort` | No | Non-empty string | Model default | Effort ID supported by `model`. |
+| `permission` | No | Non-empty string | Host default | Value from `permissions` (`options[].value`); never `custom`. |
+| `title` | No | Non-empty string | Auto summary | Pins title and disables automatic summaries; up to 80 UTF-8 bytes including prefix. Receipt includes `title` and `titleTruncated`. |
+| `client` | Conditional | Non-empty string | — | Required short caller name when the Client prefix is enabled. |
+| `interactionMode` | No | `"whaleport"` \| `"desktop"` | `"whaleport"` | Routes future new interactions; `desktop` means the DSH interface for this instance. |
+| `autoHandoff` | No | Boolean | `true` | Hands an unclaimed `whaleport` interaction to the DSH interface for this instance after 60 seconds. |
+
+#### `resume`
+
+Appends a new instruction to an idle, unarchived top-level session and returns a receipt (with `profile`).
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `sessionId` | Yes | Non-empty string | — | Top-level session ID. |
+| `prompt` | Yes | Non-empty string | — | Follow-up instruction text. |
+| `model` | No | Non-empty string | Keep current | Exact `provider/model` route from `models`. |
+| `effort` | No | Non-empty string | Model default / current | Requires `model` when provided. |
+| `permission` | No | Non-empty string | Unchanged | Value from `permissions` (`options[].value`); never `custom`. |
+| `title` | No | Non-empty string | Unchanged | Pins title and disables automatic summaries; up to 80 UTF-8 bytes including prefix. |
+| `client` | Conditional | Non-empty string | — | Required when the Client prefix is enabled and `title` is supplied. |
+| `interactionMode` | No | `"whaleport"` \| `"desktop"` | Keep in-memory route | Lost after plugin reload; pass again when it matters. |
+| `autoHandoff` | No | Boolean | Keep old value | Explicit value overrides the previous setting. |
+
+### Runtime control: `configure` / `stop`
+
+#### `configure`
+
+Changes settings of a top-level session at runtime. **Pass at least one option besides `sessionId`.**
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `sessionId` | Yes | Non-empty string | — | Target top-level session ID. |
+| `permission` | At least one | Non-empty string | Unchanged | Value from `permissions` (`options[].value`); never `custom`. Changing permission never approves a pending request: re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). |
+| `interactionMode` | At least one | `"whaleport"` \| `"desktop"` | Unchanged | Switching to `desktop` hands every WhalePort-held pending item of that session to the DSH interface for this instance once and returns `handedOffCount`; switching back only takes over new items. |
+| `autoHandoff` | At least one | Boolean | Keep old value | Memory only; resets on plugin reload. |
+| `model` | At least one | Non-empty string | Unchanged | Exact `provider/model` route; `model` alone falls back to that model's default effort. |
+| `effort` | At least one | Non-empty string | Default effort | Supported by target or current model; `effort` alone keeps the current model (errors if none recorded). |
+
+`configure` validates the preset and model route first (any failure short-circuits without touching the permission, interaction mode, auto-handoff, or pending items), then applies the permission. Passing `model` / `effort` records the choice in the root session's `model/selection` (never the global default); the returned `selection` is the recorded choice, applied to the next step while running or waiting for input and to the next `resume` when idle, without interrupting the running request or a same-step retry (to switch models during a retry, still `stop` then `resume`).
+
+#### `stop`
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `sessionId` | Yes | Non-empty string | — | Cancels the active root turn while keeping queued messages. |
+
+Returns `accepted: true`, or `accepted: false` with `alreadyIdle: true` when the root turn was idle or unloaded; both include the latest snapshot, and subagents or workflows still running are not cancelled.
+
+### Pending interactions: `respond`
+
+Use the top-level `rootSessionId` as `sessionId`. **Supply exactly one of `interactionId` or `callId`, and exactly one action below.**
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `sessionId` | Yes | Non-empty string | — | Top-level `rootSessionId`. |
+| `interactionId` | One of two | Non-empty string | — | Interaction ID from `pendingDetails` (`source: "whaleport"`). |
+| `callId` | One of two | Non-empty string | — | Only for `source: "continued"` background questions; cannot combine with `decision`, `cancel`, or `handoffToDesktop`. |
+| `decision` | One action | `"allow-once"` \| `"reject"` \| `"cancel"` | — | One-time tool approval decision. |
+| `approve` | One action | Boolean | — | Approve (`true`) or decline (`false`) one plan or permission question. |
+| `feedback` | No | Non-empty string | — | Only allowed when `approve: false`. |
+| `selected` | One action | Unique non-empty string array (≥1) | — | Selected exact labels for a single question; may combine with `custom`. |
+| `custom` | One action | Non-empty string | — | Free text for a single question; may combine with `selected`. |
+| `answers` | One action | Object array (≥1) | — | Each item `{id, selected?, custom?}` with unique `id` and at least one of `selected` or `custom` (`additionalProperties: false`). |
+| `cancel` | One action | `true` | — | Cancel a blocking question. |
+| `handoffToDesktop` | One action | `true` | — | Transfer this interaction once to the DSH interface for this instance. |
+
+### Monitoring and results: `status` / `progress` / `wait` / `result`
+
+#### `status`
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `sessionId` | Yes | Non-empty string | — | Read-only aggregated snapshot; never claims interactions or cancels the 60-second timer. |
+
+#### `progress`
+
+Returns the latest persisted step summaries (`turn-start`, `assistant`, `tool-call`, `tool-result`, `job`, `retry`, `turn-end`; each text clipped to 300 characters and the list to 16 KB), the latest `cursor`, and `lastActivityAt` read-only; a root query also adds active subagents in `activeSubagents` (`agentId`, optional `name` / `label`, `mode`, and `state` of `running` or `waiting-input`, omitted when none; finished subagents are not listed, and running `external` agents never appear because they have no local Session — watch `occupiedSlots` in `status` instead).
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `sessionId` | Yes | Non-empty string | — | Target top-level session ID. |
+| `limit` | No | Integer `1`–`50` | `10` | Maximum number of recent steps to return. |
+| `agentId` | No | Non-empty string | Root session | From `activeSubagents`; drills into one subagent (errors for IDs outside the tree, `external` agents, or unreadable catalogs). |
+| `sinceCursor` | No | Non-negative integer | Unfiltered | Returns only steps after that cursor within the recent window; `truncated: true` if clipped or unreachable. |
+
+#### `wait`
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `sessionId` | Yes | Non-empty string | — | Only a `wait` returning `input-required` with that `interactionId` claims it and stops the 60-second timer. |
+| `timeoutMs` | No | Integer `1`–`1800000` | `30000` | Single-request budget capped at 30 minutes; set your client timeout higher than `timeoutMs`. |
+
+#### `result`
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `sessionId` | Yes | Non-empty string | — | Read-only; same as `status`, including `reply` when available. |
+
+### Debugging examples
 
 ```json
 {
@@ -96,15 +255,13 @@ If you are inspecting or testing raw MCP `tools/call` payloads, use the formats 
 }
 ```
 
-2. **Check or wait (`status` / `wait`)**: Set your client's tool call timeout higher than `timeoutMs`. After a timeout, call `wait` again with the same `sessionId`.
-
 ```json
 {"name":"wait","arguments":{"sessionId":"session-example","timeoutMs":30000}}
 ```
 
-3. **Read or follow up (`result` / `resume`)**: Read the latest snapshot with `result`; call `resume` only when sending a new instruction.
-
-4. **Locate, reconfigure, or stop (`sessions` / `configure` / `stop`)**: Use `sessions` to locate an original session after a lost receipt or when several tasks run (cold sessions are not activated); use `configure` while a session runs to change its permission, routing, or auto-handoff (pass at least one); use `stop` to cancel the active turn.
+```json
+{"name":"progress","arguments":{"sessionId":"session-example","limit":10}}
+```
 
 ```json
 {"name":"sessions","arguments":{"query":"review","limit":10}}
@@ -115,19 +272,21 @@ If you are inspecting or testing raw MCP `tools/call` payloads, use the formats 
 ```
 
 ```json
-{"name":"stop","arguments":{"sessionId":"session-example"}}
+{"name":"configure","arguments":{"sessionId":"session-example","effort":"high"}}
 ```
 
-`configure` applies the permission first; a failure stops at once without touching the interaction mode, auto-handoff, or pending items. Switching to `desktop` hands every WhalePort-held pending item of that session to the DSH interface for this instance once and returns `handedOffCount`; changing the permission never approves a pending request, so re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). `stop` returns `accepted: true`, or `accepted: false` with `alreadyIdle: true` when the root turn was idle or unloaded; both include the latest snapshot, and subagents or workflows still running are not cancelled.
-
-**Permissions and interactions**. Call `permissions` with `{}` for presets or `sessionId` for current permissions. Both `dispatch` and `resume` accept `permission`, `title`, `client`, `interactionMode` and `autoHandoff`. An explicit title disables automatic summaries. New sessions default to `whaleport`. Choose `desktop` to handle requests in the DSH interface for this instance. Omit the mode on resume to retain the in-memory route (lost after a plugin reload). `autoHandoff` controls whether an unclaimed interaction in `whaleport` mode hands off to the interface after 60 seconds: new sessions default to `true`, and `resume` / `configure` keep the old value when omitted. Only a `wait` that returns the interaction stops the timer; `status`, `result`, and `sessions` stay read-only. Dispatch and resume receipts carry `profile`, the instance that actually took the request; reopen an original session with `status` using that `profile` and the `sessionId`.
-
-Check `isError` first. `content[0].text` holds error text on failure or a JSON string on success. Verify delivery before retrying interrupted submissions. On `input-required` check ownership and authorization in `pendingDetails`. This example transfers one WhalePort request to the DSH interface for this instance.
+```json
+{"name":"stop","arguments":{"sessionId":"session-example"}}
+```
 
 ```json
 {"name":"respond","arguments":{"sessionId":"session-example","interactionId":"interaction-example","handoffToDesktop":true}}
 ```
 
-Answer `continued` items by `callId`. For `desktop` items, inspect and respond in the DSH interface for this instance. Continue with `wait` after resolution.
+### Response envelope and key rules
 
-**Error passthrough**. `status`, `wait`, and `result` pass DSH error text and fields through unchanged: a terminal failure of the ended root turn arrives in `error` (`message`, `code`, HTTP `status`, `providerRetryAfterMs`, `requestId`, `offloadImages`); while the host is still retrying or a subagent failed but the root keeps running, the snapshot keeps the real `running` and adds `runtimeErrors` (source `sessionId`, `isSubagent`, `retrying`, and more), and `wait` returns a not-yet-reported error at once. Never conclude quota exhaustion from 429 alone; judge from the text. Once confirmed, tell the user the affected session, model, and state and ask what to do next, keeping the session; until the user decides, do not retry, switch model, provider, or account, lower reasoning effort, dispatch again, or take over the work. While the host is still retrying, never `resume`; to pause, only `stop`; only when the user explicitly asks to continue with another model, `stop` first, confirm the session is reusable, then `resume`. A single MCP `wait` is capped at 30 minutes (`timeoutMs` up to `1800000`). See the [HTTP API guide](HTTP-API.en.md) for all arguments and receipts.
+Check `isError` first. `content[0].text` holds error text on failure or a JSON string on success. Verify delivery before retrying interrupted submissions. On `input-required` check ownership and authorization in `pendingDetails`; answer `continued` items by `callId`, and for `desktop` items inspect and respond in the DSH interface for this instance. Continue with `wait` after resolution.
+
+**60-second auto-handoff**: `autoHandoff` controls whether an unclaimed interaction in `whaleport` mode hands off to the interface after 60 seconds: new sessions default to `true`, and `resume` / `configure` keep the old value when omitted. Only a `wait` that returns the interaction stops the timer; `status`, `result`, `sessions`, and `progress` stay read-only. See the sequence diagrams in the [HTTP API guide](HTTP-API.en.md#permissions-titles-and-routing).
+
+**Error passthrough**: `status`, `wait`, and `result` pass DSH error text and fields through unchanged: a terminal failure of the ended root turn arrives in `error` (`message`, `code`, HTTP `status`, `providerRetryAfterMs`, `requestId`, `offloadImages`); while the host is still retrying or a subagent failed but the root keeps running, the snapshot keeps the real `running` and adds `runtimeErrors` (source `sessionId`, `isSubagent`, `retrying`, and more), and `wait` returns a not-yet-reported error at once. Never conclude quota exhaustion from 429 alone; judge from the text. Once confirmed, tell the user the affected session, model, and state and ask what to do next, keeping the session; until the user decides, do not retry, switch model, provider, or account, lower reasoning effort, dispatch again, or take over the work. While the host is still retrying, never `resume`; to pause, only `stop`; only when the user explicitly asks to continue with another model, `stop` first, confirm the session is reusable, then `resume`. See the [HTTP API guide](HTTP-API.en.md#receipts-and-states) for full receipt and snapshot schemas.
