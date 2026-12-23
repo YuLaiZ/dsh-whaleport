@@ -40,12 +40,27 @@ async function verify(llm, target) {
   check(expected, actual)
   return expected
 }
+// 仅白名单透传宿主 LlmFailure 已定义的字段，语义判断交给调用方。
+function sanitizeFailure(raw) {
+  if (!raw || typeof raw !== 'object') return undefined
+  const out = {}
+  if (typeof raw.message === 'string') out.message = raw.message
+  if (typeof raw.code === 'string') out.code = raw.code
+  if (typeof raw.status === 'number') out.status = raw.status
+  if (typeof raw.providerRetryAfterMs === 'number') out.providerRetryAfterMs = raw.providerRetryAfterMs
+  if (typeof raw.requestId === 'string') out.requestId = raw.requestId
+  if (typeof raw.offloadImages === 'number') out.offloadImages = raw.offloadImages
+  return Object.keys(out).length ? out : undefined
+}
 function outcome(records) {
   const events = records.map((r) => r.event)
   const last = events.findLast((e) => e.type === 'turn/end' || e.type === 'turn/start')
   if (!last || last.type !== 'turn/end') return { status: 'unknown' }
   const { turn, reason } = last.data
-  if (reason.kind !== 'completed') return { status: 'failed', reason: reason.kind }
+  if (reason.kind !== 'completed') {
+    const error = reason.kind === 'error' ? sanitizeFailure(reason.error) : undefined
+    return { status: 'failed', reason: reason.kind, ...(error ? { error } : {}) }
+  }
   const answer = events.findLast(
     (e) =>
       e.type === 'assistant/message' &&
@@ -142,15 +157,113 @@ function titleTracker(ctx, controller, fallbackMs) {
   }
 }
 
-export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 } = {}) {
+// 运行期重试与子代理终态错误：单 Map 按来源会话保存，随根任务生命周期清理。
+function errorTracker(ctx, gate) {
+  const records = new Map()
+  const off = []
+  function locate(session) {
+    const sessionId = session?.id
+    let rootSessionId
+    const agent = ctx.agents?.get?.(sessionId)
+    if (agent) {
+      try { rootSessionId = ctx.subagents?.rootOf?.(agent)?.id } catch {
+        // The runtime owner may already have been released.
+      }
+    }
+    if (!rootSessionId && session?.header?.origin === 'subagent') rootSessionId = session.header.parentSession
+    rootSessionId ??= sessionId
+    return { rootSessionId, isSubagent: rootSessionId !== sessionId }
+  }
+  function keep(session, fields) {
+    const record = { sessionId: session.id, ...locate(session), ...fields, reported: false }
+    records.set(session.id, record)
+    gate.notify(record.rootSessionId)
+  }
+  function list(rootSessionId, { skipRootTerminal = false } = {}) {
+    return [...records.values()].filter(
+      (r) => r.rootSessionId === rootSessionId && !(skipRootTerminal && !r.isSubagent && !r.retrying),
+    )
+  }
+  function publicError(record) {
+    const { sessionId, rootSessionId, isSubagent, retrying, retryId, error } = record
+    const out = { sessionId, rootSessionId, isSubagent, retrying, error }
+    if (retrying) out.retryId = retryId
+    for (const key of ['retry', 'maxRetries', 'delayMs', 'provider']) if (record[key] !== undefined) out[key] = record[key]
+    return out
+  }
+  // 传入 only（提交前的旧记录快照）时仅清除其中仍在的记录，快照之后到达的新错误保留。
+  function clearRoot(rootSessionId, only) {
+    const stale = only && new Set(only)
+    for (const [key, record] of records) {
+      if (record.rootSessionId !== rootSessionId || (stale && !stale.has(record))) continue
+      records.delete(key)
+    }
+  }
+  if (typeof ctx.on === 'function') {
+    off.push(ctx.on('session/event', (session, { type, data }) => {
+      const sessionId = session?.id
+      if (!sessionId) return
+      const previous = records.get(sessionId)
+      if (type === 'llm/retry') {
+        const error = sanitizeFailure(data.failure)
+        if (!error) return
+        if (
+          previous?.retrying && previous.retryId === data.retryId &&
+          previous.error.code === error.code && previous.error.status === error.status &&
+          previous.error.message === error.message
+        ) {
+          // 同一重试链且错误未变：更新计数与最新诊断字段，保留已通知状态且不重复通知。
+          Object.assign(previous, {
+            retry: data.retry, maxRetries: data.maxRetries, delayMs: data.delayMs, provider: data.provider, error,
+          })
+          return
+        }
+        keep(session, {
+          retrying: true, retryId: data.retryId, retry: data.retry, maxRetries: data.maxRetries,
+          delayMs: data.delayMs, provider: data.provider, error,
+        })
+      } else if (type === 'turn/end') {
+        if (previous?.retrying) records.delete(sessionId)
+        const error = data.reason?.kind === 'error' ? sanitizeFailure(data.reason.error) : undefined
+        if (error) keep(session, { retrying: false, error })
+        // 明确成功即清除同一会话的旧失败（子代理重跑成功同样清理）；子代理其他终态保留到根任务结束。
+        else if (previous && (data.reason?.kind === 'completed' || !locate(session).isSubagent)) records.delete(sessionId)
+      } else if (type === 'step/start' || type === 'assistant/message' || type === 'turn/start') {
+        // 根会话开始新回合即丢弃根自身旧失败；子代理终态失败保留到根任务结束。
+        if (previous?.retrying || (previous && type === 'turn/start' && !locate(session).isSubagent)) records.delete(sessionId)
+      }
+    }))
+    off.push(ctx.on('session/disposed', (session) => {
+      const record = records.get(session?.id)
+      if (record?.isSubagent || (!record && session?.header?.origin === 'subagent')) {
+        // 子代理释放只清临时重试，终态失败保留到根任务结束。
+        if (record?.retrying) records.delete(session.id)
+      } else clearRoot(session?.id)
+    }))
+  }
+  return {
+    list, publicError, clearRoot,
+    dispose() {
+      for (const remove of off.splice(0)) if (typeof remove === 'function') remove()
+      records.clear()
+    },
+  }
+}
+
+export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, handoffMs } = {}) {
   const { llm, sessionController: controller, workspaceRegistry } = ctx
-  const gate = interactionGate(ctx)
+  const gate = interactionGate(ctx, { handoffMs })
   let releaseVersion = 0
   function modeOf(id) {
     const interactionMode = gate.modes.get(id)
     return interactionMode ? { interactionMode } : {}
   }
+  function autoOf(id) {
+    const autoHandoff = gate.autoHandoffOf(id)
+    return autoHandoff === undefined ? {} : { autoHandoff }
+  }
   const titles = titleTracker(ctx, controller, fallbackMs)
+  const errors = errorTracker(ctx, gate)
   const permissionOf = agent => {
     const permission = agent && ctx.get?.('permissionPresets')?.current(agent.session)
     return permission ? { permission } : {}
@@ -182,6 +295,21 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
 
   const requireRoot = ({ origin }) => {
     if (origin === 'side' || origin === 'subagent') throw Error('Only top-level sessions are supported.')
+  }
+  // 修改目标根会话权限；新建会话直接写入，已挂载会话优先走宿主斜杠命令以同步审批服务。
+  async function applyPermission(agent, permission, fresh) {
+    const presets = ctx.get?.('permissionPresets')
+    if (!fresh && presets.current(agent.session) === permission) return
+    const commands = !fresh && ctx.get?.('commands')
+    if (typeof commands?.execute === 'function') {
+      const execution = await commands.execute(agent, '/permission ' + permission, [], AbortSignal.timeout(30000))
+      if (!execution) throw Error('Permission command unavailable.')
+      if (execution.result?.kind === 'error') throw Error(execution.result.text || 'Permission change failed.')
+    } else {
+      if (!fresh) presets.resolve(permission)
+      await presets.set(agent.session, permission)
+    }
+    if (presets.current(agent.session) !== permission) throw Error('Permission change did not take effect.')
   }
   function requireWritable(id) {
     if (workspaceRegistry.archivedSessionIds.includes(id)) throw Error('Restore the archived session first.')
@@ -296,7 +424,10 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
       occupiedSlots,
       workflows,
       pending, pendingDetails, ...modeOf(sessionId),
+      ...autoOf(sessionId),
     }
+    const runtimeErrors = errors.list(sessionId)
+    if (runtimeErrors.length) base.runtimeErrors = runtimeErrors.map(errors.publicError)
     if (pending.length || pendingDetails.some(d => d.source !== 'continued')) return { ...base, status: 'input-required' }
     if (children.some((c) => c.kind === 'diagnostic')) throw Error('Cannot verify subagent status.')
     if (
@@ -318,6 +449,14 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
     )
     if (page.cursor !== state.cursor) return { ...base, status: 'running' }
     base.lastEventAt = page.records.at(-1)?.event.time
+    const final = outcome(page.records)
+    // 根回合终态失败已由 error 返回，优先保留完整模型错误并避免重复附带同一份根记录。
+    if (final.error) {
+      const rest = errors.list(sessionId, { skipRootTerminal: true })
+      if (rest.length) base.runtimeErrors = rest.map(errors.publicError)
+      else delete base.runtimeErrors
+      return { ...base, ...final }
+    }
     const start = page.records.findLastIndex((r) => r.event.type === 'turn/start')
     if (start >= 0) {
       // Agent 释放后 jobs.list 会丢弃已结算记录，按本回合的持久事件补齐。
@@ -340,15 +479,16 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
         return { ...base, status: 'failed', reason: 'workflow' }
       if (states.some((s) => s !== 'completed')) return { ...base, status: 'unknown', reason: 'workflow' }
     }
-    return { ...base, ...outcome(page.records) }
+    return { ...base, ...final }
   }
 
   async function send(input, fresh, settings) {
     // A submission spanning a service stop must not restore interception.
     const version = releaseVersion
-    const { cwd, model, effort, prompt, interactionMode } = input
+    const { cwd, model, effort, prompt, interactionMode, autoHandoff } = input
     if (interactionMode !== undefined && !['whaleport', 'desktop'].includes(interactionMode))
       throw Error('Invalid interactionMode.')
+    if (autoHandoff !== undefined && typeof autoHandoff !== 'boolean') throw Error('Invalid autoHandoff.')
     text(prompt, 'prompt')
     const { permission, title, client } = input
     const presets = ctx.get?.('permissionPresets')
@@ -381,6 +521,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
     if (submitting.has(sessionId)) throw Error('A submission is already in progress.')
     submitting.add(sessionId)
     const previousMode = gate.modes.get(sessionId)
+    const previousAuto = gate.autoHandoff.get(sessionId)
     try {
       requireWritable(sessionId)
       const { agent, error } = await controller.resolveAgent(sessionId)
@@ -393,17 +534,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
       // controller.selectModel 会写入手动新建会话的默认值。
       agent.model.select({ ...target })
       check(target, agent.model.current())
-      if (permission && (fresh || presets.current(agent.session) !== permission)) {
-        const commands = !fresh && ctx.get?.('commands')
-        if (typeof commands?.execute === 'function') {
-          const execution = await commands.execute(agent, '/permission ' + permission, [], AbortSignal.timeout(30000))
-          if (!execution) throw Error('Permission command unavailable.')
-          if (execution.result?.kind === 'error') throw Error(execution.result.text || 'Permission change failed.')
-        } else {
-          if (!fresh) presets.resolve(permission)
-          await presets.set(agent.session, permission)
-        }
-      }
+      if (permission) await applyPermission(agent, permission, fresh)
       const details = permissionOf(agent)
       if (requested) {
         titles.cancel(sessionId)
@@ -413,15 +544,25 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
       } else if (fresh) titles.track(sessionId, prefix)
       const requestId = randomUUID()
       if (version === releaseVersion && (fresh || interactionMode)) gate.modes.set(sessionId, interactionMode ?? 'whaleport')
+      if (version === releaseVersion && (fresh || autoHandoff !== undefined))
+        gate.autoHandoff.set(sessionId, autoHandoff ?? true)
+      // 只清除提交前已存在的旧错误；回执返回前新任务产生的错误不属于上一任务。
+      const staleErrors = errors.list(sessionId)
       const receipt = await controller.prompt(
         { sessionId, requestId, mode: 'queue', content: [{ type: 'text', text: prompt }] },
         AbortSignal.timeout(30000),
       )
       if (!receipt.accepted) throw Error('DSH did not confirm receipt.')
-      return { sessionId, requestId, status: 'accepted', selection: target, ...details, ...modeOf(sessionId) }
+      errors.clearRoot(sessionId, staleErrors)
+      return {
+        sessionId, requestId, status: 'accepted', selection: target, ...details, ...modeOf(sessionId), ...autoOf(sessionId),
+        ...(settings?.profile ? { profile: settings.profile } : {}),
+      }
     } catch (e) {
       if (version === releaseVersion && previousMode) gate.modes.set(sessionId, previousMode)
       else gate.modes.delete(sessionId)
+      if (version === releaseVersion && previousAuto !== undefined) gate.autoHandoff.set(sessionId, previousAuto)
+      else gate.autoHandoff.delete(sessionId)
       if (fresh) titles.cancel(sessionId)
       throw Error(sessionId + ' · ' + e.message)
     } finally {
@@ -448,7 +589,33 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
           cycle.abort()
           continue
         }
-        if (snapshot.status === 'input-required') return snapshot
+        if (snapshot.status === 'input-required') {
+          // 只有即将交付给调用方的交互才算已领取，只读查询不影响自动转交。
+          if (!external?.aborted) {
+            gate.claim(sessionId, snapshot.pendingDetails.map(d => d.interactionId).filter(Boolean))
+          }
+          return snapshot
+        }
+        // 未通知过的运行期/子代理错误优先于继续等待，仅标记本次快照实际包含的项。
+        if (snapshot.runtimeErrors?.length) {
+          const sameError = (r, item) =>
+            r.sessionId === item.sessionId &&
+            r.retrying === item.retrying &&
+            r.retryId === item.retryId &&
+            r.error?.code === item.error?.code &&
+            r.error?.status === item.error?.status &&
+            r.error?.message === item.error?.message
+          const fresh = errors
+            .list(sessionId, snapshot.error ? { skipRootTerminal: true } : {})
+            .filter(r => !r.reported && snapshot.runtimeErrors.some(item => sameError(r, item)))
+          if (fresh.length) {
+            if (!external?.aborted) {
+              for (const record of fresh) record.reported = true
+            }
+            // 返回与 status() 一致的完整活动错误列表，而不只是本次新增项。
+            return snapshot
+          }
+        }
         const key = snapshot.status + ':' + snapshot.cursor
         if (key !== previous) {
           // 第一次看到已稳定的历史结果无需重新等满观察期。运行转空闲仍须重新观察。
@@ -463,7 +630,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
         signal.throwIfAborted()
       }
     } catch (e) {
-      if (timer.aborted) return { sessionId, status: 'timeout', ...modeOf(sessionId), ...permissionOf(ctx.agents.get(sessionId)) }
+      if (timer.aborted) return { sessionId, status: 'timeout', ...modeOf(sessionId), ...autoOf(sessionId), ...permissionOf(ctx.agents.get(sessionId)) }
       throw e
     } finally {
       cycle?.abort()
@@ -482,11 +649,99 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
       }),
     )
   }
+  async function sessions({ cwd, query, limit = 20 } = {}, signal) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100)
+      throw Error('limit must be an integer from 1 to 100.')
+    const path = cwd === undefined ? undefined : physical(text(cwd, 'cwd'))
+    const needle = query === undefined ? undefined : text(query, 'query').toLowerCase()
+    const archived = workspaceRegistry.archivedSessionIds
+    const { items } = await controller.list({}, signal)
+    const list = items
+      .filter((item) => item.origin !== 'subagent' && item.origin !== 'side' && !archived.includes(item.sessionId))
+      .filter((item) => path === undefined || (path !== null && path === physical(item.cwd)))
+      .filter((item) => needle === undefined || (item.projections?.values?.title ?? '').toLowerCase().includes(needle))
+      .slice(0, limit)
+    return {
+      sessions: list.map((item) => {
+        // 仅读取已挂载的内存 Agent，绝不激活冷会话。
+        const agent = ctx.agents.get(item.sessionId)
+        return {
+          sessionId: item.sessionId,
+          title: item.projections?.values?.title ?? '',
+          cwd: item.cwd,
+          running: item.running,
+          updatedAt: item.updatedAt,
+          ...modeOf(item.sessionId),
+          ...autoOf(item.sessionId),
+          ...(agent ? permissionOf(agent) : {}),
+        }
+      }),
+    }
+  }
+  async function stop({ sessionId }, signal) {
+    const { agent } = await familyOf(sessionId, signal)
+    const state = await controller.state({ sessionId }, signal)
+    // 仅根回合自身活跃或等待输入时才取消；子代理或 Workflow 仍在运行不算根活跃。
+    // 宿主 pendingInput 不含 WhalePort 门控拦截的交互，根挂起项同样算根活跃。
+    const accepted = !!agent && (state.running || state.pendingInput.length > 0 || gate.listPending(sessionId).some((d) => !d.isSubagent))
+    if (accepted) await controller.cancel({ sessionId })
+    return {
+      sessionId,
+      accepted,
+      ...(accepted ? {} : { alreadyIdle: true }),
+      ...(await status({ sessionId }, signal)),
+    }
+  }
+  async function configure(input, signal) {
+    validate('configure', input)
+    // A configure spanning a service stop must not restore interception.
+    const version = releaseVersion
+    const { sessionId, permission, interactionMode, autoHandoff } = input
+    if (interactionMode !== undefined && !['whaleport', 'desktop'].includes(interactionMode))
+      throw Error('Invalid interactionMode.')
+    if (permission !== undefined) {
+      text(permission, 'permission')
+      const presets = ctx.get?.('permissionPresets')
+      if (!presets) throw Error('Permission presets unavailable.')
+      if (permission === 'custom' || !presets.names.includes(permission)) throw Error('Invalid permission preset.')
+    }
+    // 与 send() 共用会话级互斥：避免并发提交失败回滚时覆盖本次已生效的配置，并提前到 resolveAgent 前加锁。
+    if (submitting.has(sessionId)) throw Error('A submission is already in progress.')
+    submitting.add(sessionId)
+    try {
+      requireWritable(sessionId)
+      const { agent, error } = await controller.resolveAgent(sessionId)
+      if (!agent) throw error ?? Error('Session unavailable.')
+      requireRoot(agent.session.header)
+      requireWritable(sessionId)
+      // 权限失败立即终止：不切换交互模式、不改 autoHandoff、不转交挂起项。
+      if (permission !== undefined) await applyPermission(agent, permission, false)
+      let handedOffCount = 0
+      if (version === releaseVersion) {
+        if (interactionMode !== undefined) gate.modes.set(sessionId, interactionMode)
+        if (autoHandoff !== undefined) gate.setAutoHandoff(sessionId, autoHandoff)
+        handedOffCount = interactionMode === 'desktop' ? gate.handoffSession(sessionId) : 0
+      }
+      return {
+        sessionId,
+        ...permissionOf(agent),
+        ...modeOf(sessionId),
+        ...autoOf(sessionId),
+        handedOffCount,
+        ...(await status({ sessionId }, signal)),
+      }
+    } finally {
+      submitting.delete(sessionId)
+    }
+  }
   return {
     models,
     workspaces,
     permissions,
     respond,
+    sessions,
+    stop,
+    configure,
     releaseInteractions() {
       releaseVersion++
       gate.releaseAll()
@@ -494,6 +749,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
     dispose() {
       gate.dispose()
       titles.dispose()
+      errors.dispose()
     },
     dispatch: (i, signal, settings) => send(i, true, settings),
     resume: (i, signal, settings) => send(i, false, settings),

@@ -5,7 +5,9 @@ export function host() {
     prompts = [],
     children = [],
     jobs = [],
-    pending = []
+    pending = [],
+    items = [],
+    cancels = []
   const state = { running: false, pendingInput: [], queue: [], cursor: 0 }
   let current
   const agent = {
@@ -47,18 +49,25 @@ export function host() {
         prompts.push(r)
         return { accepted: true }
       },
+      list: async () => ({ items }),
+      cancel: (r) => {
+        cancels.push(r)
+        return { accepted: true }
+      },
     },
     subagents: { capacityOf: () => ({ running: 0 }), listDescendants: () => children },
     jobs: { list: (id) => jobs.filter((j) => j.owner === id) },
     typertGateway: { getPendingRemoteEvents: () => pending },
   }
-  return { ctx, agent, events, add, finish, state, prompts, children, jobs, pending }
+  return { ctx, agent, events, add, finish, state, prompts, children, jobs, pending, items, cancels }
 }
 
 export function titleHost() {
   const h = host()
   const listeners = new Map()
   const titles = [], changes = [], replies = [], active = []
+  const agents = new Map([['s', h.agent]])
+  const headers = new Map([['s', h.agent.session.header]])
   h.ctx.sessionController.projections = () => ({ values: { userQuestions: { active } } })
   h.ctx.userQuestions = { answer(agent, callId, answer) { replies.push({ agent, callId, answer }); return true } }
   const names = ['read-only', 'workspace-write', 'auto']
@@ -76,8 +85,17 @@ export function titleHost() {
   h.ctx.get = key => key === 'permissionPresets' ? presets : undefined
   h.ctx.on = (key, fn, options) => {
     if (key.endsWith('/request') && !options?.prepend) throw Error('Expected prepend')
-    listeners.set(key, fn)
-    return () => listeners.delete(key)
+    // 同一事件可被多个跟踪器监听，按注册顺序依次调用。
+    const previous = listeners.get(key)
+    const merged = previous ? (...args) => { previous(...args); fn(...args) } : fn
+    listeners.set(key, merged)
+    return () => { if (listeners.get(key) === merged) listeners.delete(key) }
+  }
+  h.ctx.agents.get = (id) => agents.get(id)
+  h.ctx.sessionQuery.observeSession = (sessionId) => {
+    // 已卸载的会话仍可冷读 header，只有从未存在的会话才报错。
+    if (!headers.has(sessionId)) throw Error('Session not found: ' + sessionId)
+    return { header: headers.get(sessionId), [Symbol.dispose]() {} }
   }
   h.ctx.sessionController.rename = ({ title }) => {
     let value = ''
@@ -88,8 +106,15 @@ export function titleHost() {
     titles.push(value)
     return { title: value }
   }
-  const emit = (kind, title) => listeners.get('session/event')?.(h.agent.session, {
-    type: title === undefined ? kind : 'session/title', data: { title, source: { kind } },
-  })
-  return { ...h, active, replies, listeners, titles, changes, presets, emit }
+  const fire = (type, data, session = h.agent.session) => listeners.get('session/event')?.(session, { type, data })
+  const emit = (kind, title) => fire(title === undefined ? kind : 'session/title', { title, source: { kind } })
+  const release = (session = h.agent.session) => listeners.get('session/disposed')?.(session)
+  // 注册一个归属 parentSession 的子代理 Agent，供 session/event 归属判断使用。
+  const childAgent = (sessionId, parentSession = 's') => {
+    const child = { id: sessionId, session: { id: sessionId, header: { origin: 'subagent', parentSession, cwd: process.cwd() } } }
+    agents.set(sessionId, child)
+    headers.set(sessionId, child.session.header)
+    return child
+  }
+  return { ...h, active, replies, listeners, titles, changes, presets, emit, fire, release, childAgent, agents, headers }
 }

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { host, selection, task, titleHost } from './host.js'
 import { answerOf } from '../src/gate.js'
-import { validate } from '../src/tools.js'
+import { tools, validate } from '../src/tools.js'
 import { operations } from '../src/core.js'
 const id = { sessionId: 's' }
 test('新建与续用只更改会话模型，并保留原文', async () => {
@@ -85,6 +85,47 @@ test('冷读已释放的 Workflow，失败和未结算不能沿用启动回复',
   assert.equal((await api.result(id)).status, 'failed')
   h.finish()
   assert.equal((await api.result(id)).status, 'completed')
+})
+test('根回合模型错误与 Workflow 失败或未知并发时保留完整错误', async () => {
+  const quota = { code: 'QUOTA', message: 'quota exhausted', status: 429 }
+  const childErr = { code: 'RATE_LIMIT', message: 'child failed', status: 429 }
+  const job = { owner: 's', kind: 'workflow', jobId: 'flow-err', startedAt: Date.now() }
+
+  // 根存活且同时存在根终态与子代理终态内存错误：保留完整 error，runtimeErrors 去重仅剩子代理错误。
+  const live = titleHost()
+  const liveApi = operations(live.ctx)
+  const child = live.childAgent('child')
+  live.add('turn/start', { turn: 1 })
+  live.add('job/registered', job)
+  live.add('job/settled', { ...job, status: 'failed' })
+  live.add('turn/end', { turn: 1, reason: { kind: 'error', error: quota } })
+  live.fire('turn/end', { reason: { kind: 'error', error: childErr } }, child.session)
+  live.fire('turn/end', { reason: { kind: 'error', error: quota } })
+  const liveRes = await liveApi.result(id)
+  assert.equal(liveRes.status, 'failed')
+  assert.equal(liveRes.reason, 'error')
+  assert.deepEqual(liveRes.error, quota)
+  assert.equal(liveRes.runtimeErrors?.length, 1)
+  assert.equal(liveRes.runtimeErrors[0].sessionId, 'child')
+  assert.equal(liveRes.runtimeErrors[0].isSubagent, true)
+  assert.deepEqual(liveRes.runtimeErrors[0].error, childErr)
+
+  // 根 Agent 已释放冷读：Workflow 未结算、failed、killed 时均完整返回根回合 error。
+  for (const settled of [undefined, 'failed', 'killed']) {
+    const cold = titleHost()
+    const coldApi = operations(cold.ctx)
+    cold.add('turn/start', { turn: 1 })
+    cold.add('job/registered', job)
+    if (settled) cold.add('job/settled', { ...job, status: settled })
+    cold.add('turn/end', { turn: 1, reason: { kind: 'error', error: quota } })
+    cold.release()
+    cold.agents.delete('s')
+    const res = await coldApi.result(id)
+    assert.equal(res.status, 'failed')
+    assert.equal(res.reason, 'error')
+    assert.deepEqual(res.error, quota)
+    assert.equal(res.runtimeErrors, undefined)
+  }
 })
 test('外部子代理和占用中的启动槽位仍阻止完成', async () => {
   const h = host(),
@@ -384,6 +425,7 @@ test('独占审批、子树唤醒、原子结算与桌面归属', async () => {
   assert.equal(item.displayReason.en, 'Write')
   assert.match(item.toolArgumentsPreview, /^x{1500}.*truncated/)
   const action = { ...id, interactionId: item.interactionId, decision: 'allow-once' }
+  h.agents.set('other', { id: 'other', session: { id: 'other', header: { cwd: process.cwd() } } })
   await assert.rejects(api.respond({ ...action, sessionId: 'other' }), /belong/)
   await assert.rejects(api.respond({ ...action, custom: 'yes' }))
   const both = await Promise.allSettled([api.respond(action), api.respond(action)])
@@ -672,4 +714,753 @@ test('读取历史结果期间到达的交互优先于已稳定的旧结果', as
   assert.equal((await api.wait(id)).status, 'input-required')
   api.dispose()
   assert.equal(await pending, 'cancelled')
+})
+
+const tick = ms => new Promise(resolve => setTimeout(resolve, ms))
+const failureOf = code => ({ message: 'rate limited', code, status: 429 })
+
+test('未领取的交互到期自动转交，autoHandoff 为 false 时保持等待', async t => {
+  const h = titleHost(), api = operations(h.ctx, { handoffMs: 30, poll: 5000 })
+  t.after(() => api.dispose())
+  assert.equal((await api.dispatch(task)).autoHandoff, true)
+  const request = h.listeners.get('approval/request')
+  let calls = 0
+  const first = request({ agent: h.agent, toolName: 'bash', callId: 'a' }, () => ++calls)
+  assert.equal((await api.status(id)).pendingDetails.length, 1)
+  assert.equal(await first, 1)
+  assert.equal((await api.status(id)).pendingDetails.length, 0)
+  assert.equal((await api.resume({ ...id, prompt: '继续', autoHandoff: false })).autoHandoff, false)
+  const second = request({ agent: h.agent, toolName: 'bash', callId: 'b' }, () => ++calls)
+  await tick(60)
+  assert.equal((await api.status(id)).pendingDetails.length, 1)
+  assert.equal(calls, 1)
+  await api.respond({ ...id, interactionId: (await api.status(id)).pendingDetails[0].interactionId, decision: 'reject' })
+  assert.equal(await second, 'rejected')
+})
+
+test('status、result、sessions 与内部 status 均不标记已接收，仅 wait 领取才停止自动转交', async t => {
+  const h = titleHost(), api = operations(h.ctx, { handoffMs: 40, poll: 5000 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.items.push({ sessionId: 's', cwd: process.cwd(), running: true, updatedAt: 1 })
+  const request = h.listeners.get('approval/request')
+  const first = request({ agent: h.agent, toolName: 'bash', callId: 'a' }, () => 'handed-off')
+  assert.equal((await api.status(id)).pendingDetails.length, 1)
+  assert.equal((await api.result(id)).pendingDetails.length, 1)
+  assert.equal((await api.sessions()).sessions.length, 1)
+  assert.equal(await first, 'handed-off')
+  // resume 内部的 status() 同样只读，不会领取。
+  await api.resume({ ...id, prompt: '继续' })
+  const second = request({ agent: h.agent, toolName: 'bash', callId: 'b' }, () => 'handed-off')
+  const claimed = await api.wait(id)
+  assert.equal(claimed.status, 'input-required')
+  await tick(80)
+  const rest = await api.status(id)
+  assert.equal(rest.pendingDetails.length, 1)
+  assert.equal(rest.pendingDetails[0].callId, 'b')
+  await api.respond({ ...id, interactionId: claimed.pendingDetails[0].interactionId, decision: 'reject' })
+  assert.equal(await second, 'rejected')
+})
+
+test('同一会话审批 A 被 wait 领取后，审批 B 仍独立计时并超时转交', async t => {
+  const h = titleHost(), api = operations(h.ctx, { handoffMs: 40, poll: 5000 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  const request = h.listeners.get('approval/request')
+  const a = request({ agent: h.agent, toolName: 'bash', callId: 'a' }, () => 'a-handed-off')
+  const claimed = await api.wait(id)
+  assert.equal(claimed.pendingDetails[0].callId, 'a')
+  await tick(25)
+  const b = request({ agent: h.agent, toolName: 'bash', callId: 'b' }, () => 'b-handed-off')
+  assert.equal(await b, 'b-handed-off')
+  const rest = await api.status(id)
+  assert.equal(rest.pendingDetails.length, 1)
+  assert.equal(rest.pendingDetails[0].callId, 'a')
+  await api.respond({ ...id, interactionId: claimed.pendingDetails[0].interactionId, decision: 'reject' })
+  assert.equal(await a, 'rejected')
+})
+
+test('重复开启 autoHandoff 不产生重复定时器，并按原 createdAt 计算剩余时间', async t => {
+  const h = titleHost(), api = operations(h.ctx, { handoffMs: 40, poll: 5000 })
+  t.after(() => api.dispose())
+  await api.dispatch({ ...task, autoHandoff: false })
+  const request = h.listeners.get('approval/request')
+  let calls = 0
+  const first = request({ agent: h.agent, toolName: 'bash', callId: 'a' }, () => ++calls)
+  await tick(20)
+  for (let i = 0; i < 3; i++) assert.equal((await api.configure({ ...id, autoHandoff: true })).autoHandoff, true)
+  assert.equal(await first, 1)
+  await tick(60)
+  assert.equal(calls, 1)
+  assert.equal((await api.status(id)).pendingDetails.length, 0)
+  // 关闭期间已超过 handoffMs，再开启时按原 createdAt 剩余为 0 立即到期。
+  await api.resume({ ...id, prompt: '继续', autoHandoff: false })
+  const second = request({ agent: h.agent, toolName: 'bash', callId: 'b' }, () => ++calls)
+  await tick(60)
+  assert.equal((await api.status(id)).pendingDetails.length, 1)
+  await api.configure({ ...id, autoHandoff: true })
+  assert.equal(await second, 2)
+  assert.equal(calls, 2)
+})
+
+test('同一重试链的错误不重复打断 wait，实质变化后可再次返回', async t => {
+  const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 20 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.state.running = true
+  const failure = failureOf('RATE_LIMIT')
+  h.fire('llm/retry', { retryId: 'r1', retry: 1, maxRetries: 5, delayMs: 1000, provider: 'zai', failure })
+  h.fire('llm/retry-started', { retryId: 'r1', retry: 1 })
+  const first = await api.wait(id)
+  assert.equal(first.status, 'running')
+  assert.deepEqual(first.runtimeErrors, [{
+    sessionId: 's', rootSessionId: 's', isSubagent: false, retrying: true, error: failure,
+    retryId: 'r1', retry: 1, maxRetries: 5, delayMs: 1000, provider: 'zai',
+  }])
+  assert.equal((await api.wait({ ...id, timeoutMs: 30 })).status, 'timeout')
+  h.fire('llm/retry', { retryId: 'r1', retry: 2, maxRetries: 5, delayMs: 2000, provider: 'zai', failure })
+  assert.equal((await api.wait({ ...id, timeoutMs: 30 })).status, 'timeout')
+  const snapshot = await api.status(id)
+  assert.equal(snapshot.runtimeErrors[0].retry, 2)
+  assert.equal(snapshot.runtimeErrors[0].delayMs, 2000)
+  h.fire('llm/retry', {
+    retryId: 'r1', retry: 3, maxRetries: 5, delayMs: 2000, provider: 'zai', failure: failureOf('QUOTA'),
+  })
+  const changed = await api.wait(id)
+  assert.equal(changed.status, 'running')
+  assert.equal(changed.runtimeErrors.length, 1)
+  assert.equal(changed.runtimeErrors[0].error.code, 'QUOTA')
+  assert.equal(changed.runtimeErrors[0].retry, 3)
+})
+
+test('wait 返回新运行期错误时保留完整活动错误列表，与 status 一致', async t => {
+  const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 20 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.state.running = true
+  const child = h.childAgent('child')
+  h.ctx.subagents.rootOf = agent => (agent === child ? { id: 's' } : undefined)
+  // 错误 A：根重试，已由第一次 wait 报告。
+  h.fire('llm/retry', { retryId: 'r1', retry: 1, delayMs: 10, provider: 'zai', failure: failureOf('RATE_LIMIT') })
+  assert.deepEqual((await api.wait(id)).runtimeErrors.map(e => e.sessionId), ['s'])
+  // 错误 B：子代理终态失败；wait 返回 [A, B] 而不是仅增量。
+  const quota = { message: 'child quota', code: 'QUOTA', status: 429 }
+  h.fire('turn/end', { turn: 1, reason: { kind: 'error', error: quota } }, child.session)
+  const woken = await api.wait(id)
+  assert.deepEqual(woken.runtimeErrors.map(e => [e.sessionId, e.error.code]), [['s', 'RATE_LIMIT'], ['child', 'QUOTA']])
+  assert.deepEqual((await api.status(id)).runtimeErrors, woken.runtimeErrors)
+  assert.equal((await api.wait({ ...id, timeoutMs: 20 })).status, 'timeout')
+})
+
+test('任意 turn/end 清除重试记录，不与终态 failed 并存', async t => {
+  const h = titleHost(), api = operations(h.ctx)
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.fire('llm/retry', { retryId: 'r1', retry: 1, delayMs: 100, failure: failureOf('RATE_LIMIT') })
+  assert.equal((await api.status(id)).runtimeErrors.length, 1)
+  const end = (turn, reason) => {
+    h.add('turn/end', { turn, reason })
+    h.fire('turn/end', { turn, reason })
+  }
+  h.add('turn/start', { turn: 1 })
+  h.add('assistant/message', { turn: 1, message: { content: [{ type: 'text', text: '结果' }] } })
+  end(1, { kind: 'completed' })
+  const done = await api.result(id)
+  assert.equal(done.status, 'completed')
+  assert.equal(done.runtimeErrors, undefined)
+  h.add('turn/start', { turn: 2 })
+  h.fire('llm/retry', { retryId: 'r2', retry: 1, delayMs: 100, failure: failureOf('TIMEOUT') })
+  end(2, { kind: 'aborted', reason: 'user' })
+  const failed = await api.result(id)
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.reason, 'aborted')
+  assert.equal(failed.error, undefined)
+  assert.equal(failed.runtimeErrors, undefined)
+})
+
+test('子代理终态失败在其释放与根新回合开始后仍可见，新任务提交后清理', async t => {
+  const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 20 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  const child = h.childAgent('child')
+  h.ctx.subagents.rootOf = agent => (agent === child ? { id: 's' } : undefined)
+  h.children.push({ kind: 'child', id: 'child', activity: 'running' })
+  const failure = { message: 'quota', code: 'ACCOUNT_QUOTA', status: 429, requestId: 'req-1', offloadImages: 2 }
+  h.fire('llm/retry', { retryId: 'c1', retry: 1, delayMs: 10, provider: 'zai', failure }, child.session)
+  h.fire('turn/end', { turn: 1, reason: { kind: 'error', error: failure } }, child.session)
+  h.release(child.session)
+  h.children[0].activity = 'inactive'
+  h.add('turn/start', { turn: 2 })
+  h.fire('turn/start', { turn: 2 })
+  const woken = await api.wait(id)
+  assert.equal(woken.status, 'unknown')
+  assert.deepEqual(woken.runtimeErrors, [{
+    sessionId: 'child', rootSessionId: 's', isSubagent: true, retrying: false, error: failure,
+  }])
+  assert.equal((await api.status(id)).runtimeErrors.length, 1)
+  h.fire('step/start', { turn: 2 })
+  assert.equal((await api.status(id)).runtimeErrors.length, 1)
+  await api.resume({ ...id, prompt: '继续' })
+  assert.equal((await api.status(id)).runtimeErrors, undefined)
+})
+
+test('根回合失败后，排队或外部续发的新根回合成功即清理旧根失败', async t => {
+  const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 20 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  const failure = failureOf('PROVIDER_ERROR')
+  // 回合在 WhalePort 之外启动，不经过 send() 的 clearRoot。
+  const turn = (n, type, data) => {
+    h.add(type, { turn: n, ...data })
+    h.fire(type, { turn: n, ...data })
+  }
+  turn(1, 'turn/start', {})
+  turn(1, 'turn/end', { reason: { kind: 'error', error: failure } })
+  assert.equal((await api.result(id)).status, 'failed')
+  turn(2, 'turn/start', {})
+  turn(2, 'assistant/message', { message: { content: [{ type: 'text', text: '恢复' }] } })
+  turn(2, 'turn/end', { reason: { kind: 'completed' } })
+  for (const read of [api.status, api.wait, api.result]) {
+    const snapshot = await read(id)
+    assert.equal(snapshot.status, 'completed')
+    assert.equal(snapshot.reply, '恢复')
+    assert.equal(snapshot.error, undefined)
+    assert.equal(snapshot.runtimeErrors, undefined)
+  }
+  // 错过 turn/start 时，非错误 turn/end 同样清理旧根失败。
+  h.add('turn/start', { turn: 3 })
+  turn(3, 'turn/end', { reason: { kind: 'error', error: failure } })
+  assert.equal((await api.result(id)).status, 'failed')
+  h.add('turn/start', { turn: 4 })
+  turn(4, 'turn/end', { reason: { kind: 'completed' } })
+  assert.equal((await api.result(id)).runtimeErrors, undefined)
+})
+
+test('根回合失败但子代理仍活动时经 runtimeErrors 可见，整体终态后由 error 返回且不重复', async t => {
+  const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 20 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  const failure = { message: 'server error', code: 'PROVIDER_ERROR', status: 500, providerRetryAfterMs: 3000, requestId: 'req-9' }
+  h.add('turn/start', { turn: 1 })
+  h.add('turn/end', { turn: 1, reason: { kind: 'error', error: failure } })
+  h.fire('turn/end', { turn: 1, reason: { kind: 'error', error: failure } })
+  h.children.push({ kind: 'child', id: 'child', activity: 'running' })
+  const running = await api.status(id)
+  assert.equal(running.status, 'running')
+  assert.deepEqual(running.runtimeErrors, [{
+    sessionId: 's', rootSessionId: 's', isSubagent: false, retrying: false, error: failure,
+  }])
+  const woken = await api.wait(id)
+  assert.equal(woken.status, 'running')
+  assert.equal(woken.runtimeErrors.length, 1)
+  assert.equal((await api.wait({ ...id, timeoutMs: 30 })).status, 'timeout')
+  h.children[0].activity = 'inactive'
+  const final = await api.result(id)
+  assert.equal(final.status, 'failed')
+  assert.equal(final.reason, 'error')
+  assert.deepEqual(final.error, failure)
+  assert.equal(final.runtimeErrors, undefined)
+})
+
+test('错误透传仅保留 6 个白名单字段，过滤未知字段与错误类型', async t => {
+  const h = titleHost(), api = operations(h.ctx)
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  const failure = {
+    message: 'offload', code: 'IMAGE_OFFLOAD_REQUIRED', status: 400, providerRetryAfterMs: 0,
+    requestId: 'req', offloadImages: 3, category: 'quota', retryable: true,
+  }
+  h.add('turn/start', { turn: 1 })
+  h.add('turn/end', { turn: 1, reason: { kind: 'error', error: { ...failure, message: 1, code: 2, status: '500', extra: true } } })
+  assert.deepEqual((await api.result(id)).error, { providerRetryAfterMs: 0, requestId: 'req', offloadImages: 3 })
+  h.events.pop()
+  h.add('turn/end', { turn: 1, reason: { kind: 'error', error: failure } })
+  assert.deepEqual((await api.result(id)).error, {
+    message: 'offload', code: 'IMAGE_OFFLOAD_REQUIRED', status: 400, providerRetryAfterMs: 0, requestId: 'req', offloadImages: 3,
+  })
+  for (const error of ['plain', null, 42, { code: 1, status: 'x' }]) {
+    h.events.pop()
+    h.add('turn/end', { turn: 1, reason: { kind: 'error', error } })
+    assert.equal((await api.result(id)).error, undefined)
+    assert.equal((await api.result(id)).status, 'failed')
+  }
+  const child = h.childAgent('child')
+  h.fire('llm/retry', {
+    retryId: 'c', retry: 1, delayMs: 5, provider: 'zai', policyKey: 'k', failure: { ...failure, extra: 1 },
+  }, child.session)
+  const [runtime] = (await api.status(id)).runtimeErrors
+  assert.deepEqual(runtime.error, {
+    message: 'offload', code: 'IMAGE_OFFLOAD_REQUIRED', status: 400, providerRetryAfterMs: 0, requestId: 'req', offloadImages: 3,
+  })
+  assert.equal(runtime.provider, 'zai')
+  assert.equal('policyKey' in runtime, false)
+  assert.equal('category' in runtime.error, false)
+})
+
+test('同一子代理首回合终态失败后，后续回合 completed 即清除旧失败，其他终态与根新回合仍保留', async t => {
+  const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 20 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  const child = h.childAgent('child')
+  h.ctx.subagents.rootOf = agent => (agent === child ? { id: 's' } : undefined)
+  const failure = { message: 'quota', code: 'ACCOUNT_QUOTA', status: 429 }
+  // 第 1 回合：子代理终态失败进入 runtimeErrors。
+  h.fire('turn/end', { turn: 1, reason: { kind: 'error', error: failure } }, child.session)
+  assert.equal((await api.status(id)).runtimeErrors?.length, 1)
+  // 非 completed 的其他终态不算成功，不清除旧失败。
+  h.fire('turn/end', { turn: 1, reason: { kind: 'aborted', reason: 'user' } }, child.session)
+  assert.equal((await api.status(id)).runtimeErrors?.length, 1)
+  // 根会话开始新回合时，子代理终态失败仍保留。
+  h.add('turn/start', { turn: 2 })
+  h.fire('turn/start', { turn: 2 })
+  assert.equal((await api.status(id)).runtimeErrors?.length, 1)
+  // 第 2 回合：同一子代理明确成功完成，旧失败被清除，根不再因旧错误返回退出码 2。
+  h.fire('turn/end', { turn: 2, reason: { kind: 'completed' } }, child.session)
+  assert.equal((await api.status(id)).runtimeErrors, undefined)
+})
+
+test('同一重试链后续重试同步最新 requestId、providerRetryAfterMs 与 provider，且不重复打断 wait', async t => {
+  const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 20 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.state.running = true
+  const first = { message: 'rate limited', code: 'RATE_LIMIT', status: 429, requestId: 'req-1', providerRetryAfterMs: 1000 }
+  h.fire('llm/retry', { retryId: 'r1', retry: 1, maxRetries: 5, delayMs: 1000, provider: 'zai', failure: first })
+  const woken = await api.wait(id)
+  assert.equal(woken.runtimeErrors[0].error.requestId, 'req-1')
+  assert.equal(woken.runtimeErrors[0].error.providerRetryAfterMs, 1000)
+  // 同链第 2 次重试：code/status/message 未变，但 requestId、providerRetryAfterMs 与 provider 已更新。
+  const second = { ...first, requestId: 'req-2', providerRetryAfterMs: 2500 }
+  h.fire('llm/retry', { retryId: 'r1', retry: 2, maxRetries: 5, delayMs: 2500, provider: 'zai-fallback', failure: second })
+  // 已报告过的同链重试不再次打断 wait。
+  assert.equal((await api.wait({ ...id, timeoutMs: 30 })).status, 'timeout')
+  const snapshot = await api.status(id)
+  assert.deepEqual(snapshot.runtimeErrors, [{
+    sessionId: 's', rootSessionId: 's', isSubagent: false, retrying: true, error: second,
+    retryId: 'r1', retry: 2, maxRetries: 5, delayMs: 2500, provider: 'zai-fallback',
+  }])
+})
+
+test('prompt 回执返回前到达的新错误不被 clearRoot 误清，发送前已存在的旧错误随提交清除', async t => {
+  const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 20 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.finish()
+  // 发送前同时存在根会话旧重试错误与子代理旧终态错误，都属于上一任务，应随本次提交清除。
+  const child = { id: 'c', header: { origin: 'subagent', parentSession: 's' } }
+  h.fire('llm/retry', { retryId: 'old', retry: 1, delayMs: 10, provider: 'zai', failure: failureOf('RATE_LIMIT') })
+  h.fire('turn/end', { turn: 1, reason: { kind: 'error', error: failureOf('QUOTA') } }, child)
+  assert.equal((await api.status(id)).runtimeErrors.length, 2)
+  // 宿主在回执返回前已接受新任务并产生新的 llm/retry；新错保留，子代理旧终态错误仍被精准清除。
+  const fresh = { message: 'new task', code: 'QUOTA', status: 429, requestId: 'req-new' }
+  const originalPrompt = h.ctx.sessionController.prompt
+  h.ctx.sessionController.prompt = async (r) => {
+    h.fire('llm/retry', { retryId: 'new', retry: 1, delayMs: 10, provider: 'zai', failure: fresh })
+    return originalPrompt(r)
+  }
+  await api.resume({ ...id, prompt: '继续' })
+  h.ctx.sessionController.prompt = originalPrompt
+  assert.deepEqual((await api.status(id)).runtimeErrors.map(e => [e.sessionId, e.retryId, e.error.requestId]), [['s', 'new', 'req-new']])
+  // 对照：同一会话只保留最新一条；没有新错误到达时，提交前的旧错误随提交清除。
+  h.fire('llm/retry', { retryId: 'old2', retry: 1, delayMs: 10, provider: 'zai', failure: failureOf('TIMEOUT') })
+  assert.equal((await api.status(id)).runtimeErrors[0].retryId, 'old2')
+  await api.resume({ ...id, prompt: '再继续' })
+  assert.equal((await api.status(id)).runtimeErrors, undefined)
+})
+
+test('sessions 解构 items，排除子代理、旁支与归档，按 cwd、query、limit 过滤且不激活冷会话', async t => {
+  const h = titleHost(), api = operations(h.ctx)
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  const cwd = process.cwd()
+  h.items.push(
+    { sessionId: 's', cwd, running: false, updatedAt: 3, origin: 'user', projections: { values: { title: '[WPort] 审查任务' } } },
+    { sessionId: 'cold', cwd, running: false, updatedAt: 2, projections: { values: { title: '旧任务' } } },
+    { sessionId: 'sub', cwd, running: true, updatedAt: 9, origin: 'subagent', parentSessionId: 's' },
+    { sessionId: 'side', cwd, running: false, updatedAt: 8, origin: 'side' },
+    { sessionId: 'archived', cwd, running: false, updatedAt: 7, projections: { values: { title: '归档' } } },
+    { sessionId: 'other', cwd: '/', running: true, updatedAt: 6, projections: { values: { title: '别处 Task' } } },
+  )
+  h.ctx.workspaceRegistry.archivedSessionIds.push('archived')
+  let resolved = 0
+  h.ctx.sessionController.resolveAgent = () => { resolved++; return { agent: h.agent } }
+  const all = await api.sessions()
+  assert.deepEqual(all.sessions, [
+    {
+      sessionId: 's', title: '[WPort] 审查任务', cwd, running: false, updatedAt: 3,
+      interactionMode: 'whaleport', autoHandoff: true, permission: 'read-only',
+    },
+    { sessionId: 'cold', title: '旧任务', cwd, running: false, updatedAt: 2 },
+    { sessionId: 'other', title: '别处 Task', cwd: '/', running: true, updatedAt: 6 },
+  ])
+  assert.equal(resolved, 0)
+  const ids = async query => (await api.sessions(query)).sessions.map(s => s.sessionId)
+  assert.deepEqual(await ids({ cwd }), ['s', 'cold'])
+  assert.deepEqual(await ids({ cwd: '/' }), ['other'])
+  assert.deepEqual(await ids({ cwd: '/nowhere' }), [])
+  assert.deepEqual(await ids({ query: 'wport' }), ['s'])
+  assert.deepEqual(await ids({ query: 'TASK' }), ['other'])
+  assert.deepEqual(await ids({ query: '不存在' }), [])
+  assert.deepEqual(await ids({ limit: 2 }), ['s', 'cold'])
+  assert.deepEqual(await ids({ limit: 1, cwd }), ['s'])
+  assert.equal((await api.sessions({ limit: 100 })).sessions.length, 3)
+  for (const limit of [0, 101, 1.5])
+    await assert.rejects(api.sessions({ limit }), /limit/)
+})
+
+test('sessions 传入不存在的 cwd 时不匹配 cwd 缺失或已删除目录的会话', async t => {
+  const h = titleHost(), api = operations(h.ctx)
+  t.after(() => api.dispose())
+  h.items.push(
+    { sessionId: 'nocwd', running: false, updatedAt: 2 },
+    { sessionId: 'gone', cwd: '/path/that/does/not/exist', running: false, updatedAt: 1 },
+  )
+  assert.deepEqual((await api.sessions()).sessions.map(s => s.sessionId), ['nocwd', 'gone'])
+  assert.deepEqual((await api.sessions({ cwd: '/path/that/does/not/exist' })).sessions, [])
+})
+
+test('stop 区分运行、等待输入、空闲、已卸载、不存在与子会话，根空闲子代理运行时不误报', async t => {
+  const h = titleHost(), api = operations(h.ctx)
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.state.running = true
+  let stopped = await api.stop(id)
+  assert.equal(stopped.accepted, true)
+  assert.equal(stopped.alreadyIdle, undefined)
+  assert.equal(stopped.stopped, undefined)
+  assert.equal(stopped.status, 'running')
+  assert.deepEqual(h.cancels, [{ sessionId: 's' }])
+  h.state.running = false
+  h.state.pendingInput = ['approval']
+  stopped = await api.stop(id)
+  assert.equal(stopped.accepted, true)
+  assert.equal(stopped.status, 'input-required')
+  assert.equal(h.cancels.length, 2)
+  h.state.pendingInput = []
+  h.finish()
+  stopped = await api.stop(id)
+  assert.equal(stopped.accepted, false)
+  assert.equal(stopped.alreadyIdle, true)
+  assert.equal(stopped.status, 'completed')
+  assert.equal(stopped.reply, '结果')
+  h.children.push({ kind: 'child', id: 'child', activity: 'running' })
+  stopped = await api.stop(id)
+  assert.equal(stopped.accepted, false)
+  assert.equal(stopped.alreadyIdle, true)
+  assert.equal(stopped.status, 'running')
+  assert.deepEqual(stopped.activeChildren, ['child'])
+  assert.equal(h.cancels.length, 2)
+  h.children.length = 0
+  h.agents.delete('s')
+  stopped = await api.stop(id)
+  assert.equal(stopped.accepted, false)
+  assert.equal(stopped.alreadyIdle, true)
+  assert.equal(stopped.status, 'completed')
+  assert.equal(stopped.permission, undefined)
+  assert.equal(h.cancels.length, 2)
+  await assert.rejects(api.stop({ sessionId: 'missing' }), /not found/)
+  h.agent.session.header.origin = 'subagent'
+  await assert.rejects(api.stop(id), /top-level/)
+})
+
+test('仅 WhalePort 门控存在根挂起交互且宿主空闲时 stop 仍取消，子代理挂起项不算根活跃', async t => {
+  const h = titleHost(), api = operations(h.ctx)
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.finish()
+  const request = h.listeners.get('approval/request')
+  const child = h.childAgent('child')
+  h.ctx.subagents.rootOf = agent => (agent === child ? { id: 's' } : undefined)
+  const childPending = request({ agent: child, toolName: 'bash', callId: 'c' }, () => 'next')
+  let stopped = await api.stop(id)
+  assert.equal(stopped.accepted, false)
+  assert.equal(stopped.alreadyIdle, true)
+  assert.equal(h.cancels.length, 0)
+  await api.respond({ ...id, interactionId: stopped.pendingDetails[0].interactionId, decision: 'reject' })
+  assert.equal(await childPending, 'rejected')
+  const rootPending = request({ agent: h.agent, toolName: 'bash', callId: 'r' }, () => 'next')
+  stopped = await api.stop(id)
+  assert.equal(stopped.accepted, true)
+  assert.deepEqual(h.cancels, [{ sessionId: 's' }])
+  assert.equal(stopped.status, 'input-required')
+  await api.respond({ ...id, interactionId: stopped.pendingDetails[0].interactionId, decision: 'reject' })
+  assert.equal(await rootPending, 'rejected')
+})
+
+test('configure 权限失败短路不切模式不转交，whaleport 转 desktop 批量转交，desktop 转 whaleport 只接管新交互', async t => {
+  const h = titleHost(), api = operations(h.ctx, { handoffMs: 5000 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  const request = h.listeners.get('approval/request'), ask = h.listeners.get('user-questions/request')
+  let calls = 0
+  const next = () => ++calls
+  const approval = request({ agent: h.agent, toolName: 'bash', callId: 'a' }, next)
+  const question = ask({ agent: h.agent, questions: [{ id: 'q', question: '?' }] }, next)
+  assert.equal((await api.status(id)).pendingDetails.length, 2)
+  h.ctx.get = key => ({
+    permissionPresets: h.presets,
+    commands: { execute: async () => ({ result: { kind: 'error', text: 'sandbox veto' } }) },
+  })[key]
+  await assert.rejects(api.configure({ ...id, permission: 'auto', interactionMode: 'desktop', autoHandoff: false }), /sandbox veto/)
+  const untouched = await api.status(id)
+  assert.equal(untouched.interactionMode, 'whaleport')
+  assert.equal(untouched.autoHandoff, true)
+  assert.equal(untouched.pendingDetails.length, 2)
+  assert.equal(calls, 0)
+  await assert.rejects(api.configure(id), /at least one/)
+  await assert.rejects(api.configure({ ...id, permission: 'custom' }), /preset/)
+  await assert.rejects(api.configure({ ...id, permission: 'unknown' }), /preset/)
+  await assert.rejects(api.configure({ ...id, interactionMode: 'auto' }), /interactionMode/)
+  h.agent.session.header.origin = 'side'
+  await assert.rejects(api.configure({ ...id, autoHandoff: true }), /top-level/)
+  delete h.agent.session.header.origin
+  h.ctx.workspaceRegistry.archivedSessionIds.push('s')
+  await assert.rejects(api.configure({ ...id, autoHandoff: true }), /archived/)
+  h.ctx.workspaceRegistry.archivedSessionIds.length = 0
+  const switched = await api.configure({ ...id, interactionMode: 'desktop', autoHandoff: false })
+  assert.equal(switched.handedOffCount, 2)
+  assert.equal(switched.interactionMode, 'desktop')
+  assert.equal(switched.autoHandoff, false)
+  assert.equal(switched.permission, 'read-only')
+  assert.equal(switched.status, 'unknown')
+  assert.deepEqual([await approval, await question], [1, 2])
+  assert.equal(calls, 2)
+  h.pending.push({ agentId: 's', event: 'approval/request' })
+  const back = await api.configure({ ...id, interactionMode: 'whaleport' })
+  assert.equal(back.handedOffCount, 0)
+  assert.equal(back.interactionMode, 'whaleport')
+  assert.equal(back.autoHandoff, false)
+  assert.equal(back.status, 'input-required')
+  const taken = request({ agent: h.agent, toolName: 'bash', callId: 'c' }, next)
+  const after = await api.status(id)
+  assert.equal(after.pendingDetails.length, 2)
+  const mine = after.pendingDetails.find(d => d.source === 'whaleport')
+  assert.equal(mine.callId, 'c')
+  await api.respond({ ...id, interactionId: mine.interactionId, decision: 'reject' })
+  assert.equal(await taken, 'rejected')
+  assert.equal(calls, 2)
+  h.ctx.get = key => ({
+    permissionPresets: h.presets,
+    commands: { execute: async (agent, command) => {
+      h.presets.set(agent.session, command.slice('/permission '.length))
+      return { result: { kind: 'success' } }
+    } },
+  })[key]
+  const upgraded = await api.configure({ ...id, permission: 'auto' })
+  assert.equal(upgraded.permission, 'auto')
+  assert.equal(upgraded.handedOffCount, 0)
+  assert.equal(upgraded.autoHandoff, false)
+  assert.deepEqual(h.changes, ['auto'])
+})
+
+test('权限命令返回成功但预设未变时拒绝继续，不切模式、不转交也不发送', async t => {
+  const h = titleHost(), api = operations(h.ctx)
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.ctx.get = key => ({
+    permissionPresets: h.presets,
+    commands: { execute: async () => ({ result: { kind: 'success' } }) },
+  })[key]
+  await assert.rejects(api.resume({ ...id, prompt: '继续', permission: 'auto' }), /did not take effect/)
+  assert.equal(h.prompts.length, 1)
+  const request = h.listeners.get('approval/request')
+  const pending = request({ agent: h.agent, toolName: 'bash', callId: 'a' }, () => 'next')
+  await assert.rejects(api.configure({ ...id, permission: 'auto', interactionMode: 'desktop' }), /did not take effect/)
+  const after = await api.status(id)
+  assert.equal(after.permission, 'read-only')
+  assert.equal(after.interactionMode, 'whaleport')
+  assert.equal(after.pendingDetails.length, 1)
+  await api.respond({ ...id, interactionId: after.pendingDetails[0].interactionId, decision: 'reject' })
+  assert.equal(await pending, 'rejected')
+})
+
+test('dispatch 与 resume 回执附带 profile 与 autoHandoff，resume 未传时继承，失败时回滚', async t => {
+  const h = titleHost(), api = operations(h.ctx, { handoffMs: 30, poll: 5000 })
+  t.after(() => api.dispose())
+  const settings = { profile: 'web' }
+  const created = await api.dispatch({ ...task, autoHandoff: false }, undefined, settings)
+  assert.equal(created.profile, 'web')
+  assert.equal(created.autoHandoff, false)
+  assert.equal(created.interactionMode, 'whaleport')
+  h.finish()
+  const inherited = await api.resume({ ...id, prompt: '继续' }, undefined, settings)
+  assert.equal(inherited.profile, 'web')
+  assert.equal(inherited.autoHandoff, false)
+  assert.equal((await api.resume({ ...id, prompt: '继续', autoHandoff: true }, undefined, settings)).autoHandoff, true)
+  h.state.running = true
+  await assert.rejects(
+    api.resume({ ...id, prompt: '继续', interactionMode: 'desktop', autoHandoff: false }, undefined, settings), /busy/)
+  h.state.running = false
+  const rolled = await api.status(id)
+  assert.equal(rolled.interactionMode, 'whaleport')
+  // 回滚后 autoHandoff 仍为 true：新交互到期自动转交。
+  const request = h.listeners.get('approval/request')
+  assert.equal(await request({ agent: h.agent, toolName: 'bash', callId: 'p' }, () => 'handed-off'), 'handed-off')
+  const plain = await api.resume({ ...id, prompt: '继续' })
+  assert.equal('profile' in plain, false)
+  assert.equal(plain.autoHandoff, true)
+  await api.resume({ ...id, prompt: '继续', interactionMode: 'desktop' })
+  assert.equal((await api.status(id)).interactionMode, 'desktop')
+  // desktop 模式不登记交互，autoHandoff 不参与计时。
+  assert.equal(await request({ agent: h.agent, toolName: 'bash', callId: 'd' }, () => 'desktop'), 'desktop')
+  await assert.rejects(api.resume({ ...id, prompt: '继续', autoHandoff: 'no' }), /autoHandoff/)
+  await api.dispose()
+  const fresh = operations(h.ctx)
+  t.after(() => fresh.dispose())
+  const again = await fresh.dispatch(task)
+  assert.equal(again.autoHandoff, true)
+  assert.equal('profile' in again, false)
+})
+
+test('status、result、wait 超时与 sessions 列表项统一返回生效的 autoHandoff', async t => {
+  const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 20 })
+  t.after(() => api.dispose())
+  await api.dispatch({ ...task, autoHandoff: false })
+  h.state.running = true
+  h.items.push({ sessionId: 's', cwd: process.cwd(), running: true, updatedAt: 1 })
+  assert.equal((await api.status(id)).autoHandoff, false)
+  assert.equal((await api.wait({ ...id, timeoutMs: 15 })).autoHandoff, false)
+  assert.equal((await api.sessions()).sessions[0].autoHandoff, false)
+  await api.configure({ ...id, autoHandoff: true })
+  assert.equal((await api.status(id)).autoHandoff, true)
+  assert.equal((await api.result(id)).autoHandoff, true)
+  assert.equal((await api.sessions()).sessions[0].autoHandoff, true)
+  // 停服释放后不再附带 autoHandoff。
+  api.releaseInteractions()
+  assert.equal('autoHandoff' in (await api.status(id)), false)
+  assert.equal('autoHandoff' in (await api.sessions()).sessions[0], false)
+})
+
+test('configure 在异步解析或改权限期间停服释放后，不恢复门控拦截也不转交挂起项', async t => {
+  const h = titleHost(), api = operations(h.ctx, { handoffMs: 60000 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  const request = h.listeners.get('approval/request')
+  const pending = request({ agent: h.agent, toolName: 'bash', callId: 'a' }, () => 'released')
+  const original = h.ctx.sessionController.resolveAgent
+  h.ctx.sessionController.resolveAgent = async (sessionId) => {
+    api.releaseInteractions()
+    return original(sessionId)
+  }
+  const result = await api.configure({ ...id, interactionMode: 'desktop', autoHandoff: false })
+  assert.equal(result.handedOffCount, 0)
+  assert.equal(result.interactionMode, undefined)
+  assert.equal(result.autoHandoff, undefined)
+  assert.equal(await pending, 'released')
+  // 再次以 whaleport 模式触发，停服后新请求同样不应被重新拦截。
+  h.ctx.sessionController.resolveAgent = async (sessionId) => {
+    api.releaseInteractions()
+    return original(sessionId)
+  }
+  await api.configure({ ...id, interactionMode: 'whaleport', autoHandoff: true })
+  assert.equal(await request({ agent: h.agent, toolName: 'bash', callId: 'b' }, () => 'direct'), 'direct')
+})
+
+test('resume 与 configure 共用会话级互斥：持锁期间另一写操作被拒绝，失败回滚不覆盖已生效配置', async t => {
+  const h = titleHost(), api = operations(h.ctx, { handoffMs: 5000 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.finish()
+  await api.configure({ ...id, interactionMode: 'desktop' })
+  // 让 prompt 挂起，模拟 resume 提交进行中。
+  const originalPrompt = h.ctx.sessionController.prompt
+  let releasePrompt, enteredPrompt
+  const promptEntered = new Promise(r => { enteredPrompt = r })
+  h.ctx.sessionController.prompt = async (r) => {
+    h.prompts.push(r)
+    enteredPrompt()
+    await new Promise(r2 => { releasePrompt = r2 })
+    return { accepted: false }
+  }
+  const pending = api.resume({ ...id, prompt: '继续', interactionMode: 'whaleport' })
+  await promptEntered
+  // resume 持锁期间：configure 被互斥拒绝，不交叉写入。
+  await assert.rejects(api.configure({ ...id, interactionMode: 'whaleport', autoHandoff: false }), /submission is already in progress/)
+  // 只读与控制操作不受互斥影响。
+  assert.equal((await api.status(id)).interactionMode, 'whaleport')
+  assert.equal((await api.result(id)).status, 'completed')
+  assert.equal((await api.stop(id)).alreadyIdle, true)
+  assert.equal((await api.wait({ ...id, timeoutMs: 10 })).status, 'timeout')
+  // 放行后 resume 失败回滚到提交前的 desktop，被拒绝的 configure 不留下任何写入。
+  releasePrompt()
+  await assert.rejects(pending, /did not confirm receipt/)
+  h.ctx.sessionController.prompt = originalPrompt
+  const rolled = await api.status(id)
+  assert.equal(rolled.interactionMode, 'desktop')
+  assert.equal(rolled.autoHandoff, true)
+  // 锁已释放：configure 可正常生效。
+  const switched = await api.configure({ ...id, interactionMode: 'whaleport', autoHandoff: false })
+  assert.equal(switched.interactionMode, 'whaleport')
+  assert.equal(switched.autoHandoff, false)
+  // 反向：configure 持锁期间 resume 被拒绝，不会先记录旧值再回滚。
+  let releaseConfigure, enteredConfigure
+  const configureEntered = new Promise(r => { enteredConfigure = r })
+  h.ctx.get = key => ({
+    permissionPresets: h.presets,
+    commands: { execute: async (agent, command) => {
+      enteredConfigure()
+      await new Promise(r => { releaseConfigure = r })
+      h.presets.set(agent.session, command.slice('/permission '.length))
+      return { result: { kind: 'success' } }
+    } },
+  })[key]
+  const configuring = api.configure({ ...id, permission: 'auto' })
+  await configureEntered
+  await assert.rejects(api.resume({ ...id, prompt: '继续', interactionMode: 'desktop' }), /submission is already in progress/)
+  assert.equal(h.prompts.length, 2)
+  releaseConfigure()
+  assert.equal((await configuring).permission, 'auto')
+  const after = await api.status(id)
+  assert.equal(after.permission, 'auto')
+  assert.equal(after.interactionMode, 'whaleport')
+  assert.equal(after.autoHandoff, false)
+})
+
+test('wait 中止时不提前标记 runtimeErrors 已通知，且仅标记本次快照实际包含的错误', async t => {
+  const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 20 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.state.running = true
+  const failure = { message: 'rate limit', code: 'RATE_LIMIT', status: 429 }
+  h.fire('llm/retry', { retryId: 'r1', retry: 1, delayMs: 10, provider: 'zai', failure })
+  const stop = new AbortController()
+  const originalStatus = h.ctx.sessionController.state
+  h.ctx.sessionController.state = async (...args) => {
+    const state = await originalStatus(...args)
+    stop.abort()
+    return state
+  }
+  await assert.rejects(api.wait({ ...id, timeoutMs: 200 }, stop.signal))
+  h.ctx.sessionController.state = originalStatus
+  // 因外部已中止未交付，下一次 wait 仍应立即返回该未通知错误。
+  const woken = await api.wait({ ...id, timeoutMs: 200 })
+  assert.equal(woken.status, 'running')
+  assert.equal(woken.runtimeErrors.length, 1)
+  assert.equal(woken.runtimeErrors[0].error.message, 'rate limit')
+  // 已成功交付并标记后，再次 wait 应正常等待至超时。
+  assert.equal((await api.wait({ ...id, timeoutMs: 25 })).status, 'timeout')
+})
+
+test('validate 校验 configure 至少一项、autoHandoff 布尔与 sessions limit 范围，共注册 12 个操作', () => {
+  assert.equal(tools.length, 12)
+  assert.deepEqual(tools.map(t => t.name), [
+    'models', 'workspaces', 'permissions', 'dispatch', 'resume', 'respond', 'status', 'wait', 'result',
+    'sessions', 'stop', 'configure',
+  ])
+  assert.throws(() => validate('configure', id), /at least one/)
+  assert.throws(() => validate('configure', { ...id, autoHandoff: 'yes' }))
+  assert.throws(() => validate('configure', { ...id, permission: 1 }))
+  validate('configure', { ...id, autoHandoff: true })
+  validate('configure', { ...id, interactionMode: 'desktop' })
+  assert.throws(() => validate('stop', {}))
+  validate('stop', id)
+  for (const limit of [0, 101, 2.5, '10']) assert.throws(() => validate('sessions', { limit }))
+  validate('sessions', { limit: 100 })
+  validate('sessions', {})
+  assert.throws(() => validate('sessions', { unknown: 1 }))
+  assert.throws(() => validate('dispatch', { ...task, autoHandoff: 1 }))
+  assert.throws(() => validate('resume', { ...id, prompt: '继续', autoHandoff: 'no' }))
+  validate('dispatch', { ...task, autoHandoff: false })
+  validate('resume', { ...id, prompt: '继续', autoHandoff: false })
+  assert.equal(tools.find(t => t.name === 'wait').inputSchema.properties.timeoutMs.maximum, 1800000)
 })

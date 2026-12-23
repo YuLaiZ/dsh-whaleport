@@ -4,6 +4,8 @@ const flag = { type: 'boolean' }
 const types = {
   timeoutMs: { type: 'integer', minimum: 1, maximum: 1800000 },
   interactionMode: { ...string, enum: ['whaleport', 'desktop'] },
+  autoHandoff: flag,
+  limit: { type: 'integer', minimum: 1, maximum: 100 },
   decision: { ...string, enum: ['allow-once', 'reject', 'cancel'] },
   approve: flag, cancel: { ...flag, enum: [true] }, handoffToDesktop: { ...flag, enum: [true] },
   selected,
@@ -13,6 +15,7 @@ const types = {
 }
 const fields = {
   interactionMode: 'Route new interactions to WhalePort (dispatch default) or the DSH interface (value: desktop).',
+  autoHandoff: 'Hand an unclaimed interaction to the DSH interface after 60 seconds (default true for new sessions).',
   interactionId: 'WhalePort ID from pendingDetails. Use instead of callId.',
   callId: 'Only for continued questions.',
   decision: 'One-time tool approval decision.',
@@ -27,6 +30,8 @@ const fields = {
   title: 'Explicit session title. Pins the title and disables automatic summaries. Limited to 80 UTF-8 bytes including the prefix.',
   client: 'Short caller name for client-based title prefixes.',
   cwd: 'Absolute path to a registered DSH workspace root.',
+  query: 'Case-insensitive substring to match session titles.',
+  limit: 'Maximum number of sessions to return (default 20).',
   model: 'Exact provider/model route returned by models.',
   effort: 'Reasoning effort ID supported by the selected model. Requires model.',
   provider: 'Provider ID to filter the model catalog.',
@@ -41,12 +46,12 @@ const definitions = {
   dispatch: [
     'Create a top-level session and submit a task asynchronously. Save the returned sessionId.',
     ['cwd', 'model', 'prompt'],
-    ['effort', 'permission', 'title', 'client', 'interactionMode'],
+    ['effort', 'permission', 'title', 'client', 'interactionMode', 'autoHandoff'],
   ],
   resume: [
     'Send a new instruction to an idle session. Keeps its model by default. Use wait after a timeout.',
     ['sessionId', 'prompt'],
-    ['model', 'effort', 'permission', 'title', 'client', 'interactionMode'],
+    ['model', 'effort', 'permission', 'title', 'client', 'interactionMode', 'autoHandoff'],
   ],
   respond: [
     'Respond to one pending interaction. Supply exactly one locator and one action.',
@@ -60,6 +65,13 @@ const definitions = {
     ['timeoutMs'],
   ],
   result: ['Read the latest session status and final reply when available.', ['sessionId']],
+  sessions: ['List top-level sessions by recent activity without activating cold ones.', [], ['cwd', 'query', 'limit']],
+  stop: ['Cancel the active root turn of a session and return its latest status.', ['sessionId']],
+  configure: [
+    'Change permission, interactionMode, or autoHandoff of a top-level session at runtime. Pass at least one.',
+    ['sessionId'],
+    ['permission', 'interactionMode', 'autoHandoff'],
+  ],
 }
 export const tools = Object.entries(definitions).map(([name, [description, required, optional = []]]) => ({
   name,
@@ -110,6 +122,8 @@ export function validate(name, args) {
   const schema = tools.find(t => t.name === name)?.inputSchema
   if (!schema) throw Error('Unknown operation or invalid arguments.')
   check(schema, args, name)
+  if (name === 'configure' && args.permission === undefined && args.interactionMode === undefined && args.autoHandoff === undefined)
+    throw Error('Specify at least one of permission, interactionMode and autoHandoff.')
   if (name !== 'respond') return
   if (!!args.interactionId === !!args.callId) throw Error('Specify exactly one of interactionId and callId.')
   const actions = [args.decision, args.answers, args.selected || args.custom, args.approve, args.cancel, args.handoffToDesktop]

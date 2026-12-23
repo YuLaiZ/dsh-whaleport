@@ -93,7 +93,7 @@ export function service(api, logger = console, options = {}) {
     const header = req.headers['x-whaleport-source']
     const source = req.url === '/mcp' ? 'mcp' : ['cli', 'mcp'].includes(header) ? header : 'http'
     const call = (name, args, signal) =>
-      api[name](args, signal ? AbortSignal.any([signal, abort.signal]) : abort.signal, { source, ...titleSettings(conf) })
+      api[name](args, signal ? AbortSignal.any([signal, abort.signal]) : abort.signal, { source, profile, ...titleSettings(conf) })
     try {
       if (req.headers.host !== loopback + ':' + conf.port || req.headers.origin)
         return json(res, 403, { error: 'Only local non-browser requests are supported.' })

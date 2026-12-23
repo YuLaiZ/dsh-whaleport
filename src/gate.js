@@ -72,8 +72,8 @@ async function preview(ctx, agent, detail, signal) {
   }
 }
 
-export function interactionGate(ctx) {
-  const modes = new Map(), pending = new Map(), waiters = new Map()
+export function interactionGate(ctx, { handoffMs = 60000 } = {}) {
+  const modes = new Map(), autoHandoff = new Map(), pending = new Map(), waiters = new Map()
   const off = []
   function rootSessionIdOf(agent) {
     if (!agent) return
@@ -104,6 +104,20 @@ export function interactionGate(ctx) {
       signal.addEventListener('abort', wake, { once: true })
     })
   }
+  function disarm(entry) {
+    clearTimeout(entry.handoffTimer)
+    entry.handoffTimer = undefined
+  }
+  // 按原 createdAt 计算剩余时间；已领取或已持有定时器的挂起项不重复开启。
+  function arm(entry) {
+    const { rootSessionId, interactionId, createdAt } = entry.detail
+    if (entry.claimed || entry.handoffTimer !== undefined || autoHandoff.get(rootSessionId) === false) return
+    entry.handoffTimer = setTimeout(() => {
+      entry.handoffTimer = undefined
+      if (!pending.has(interactionId) || entry.claimed || autoHandoff.get(rootSessionId) === false) return
+      if (entry.remove()) entry.handoff()
+    }, Math.max(0, handoffMs - (Date.now() - createdAt)))
+  }
   function hold(req, next, approval) {
     const { agent, signal } = req
     const rootSessionId = rootSessionIdOf(agent)
@@ -133,6 +147,7 @@ export function interactionGate(ctx) {
       }
       function remove() {
         if (!pending.delete(interactionId)) return false
+        disarm(entry)
         entry.stopPreview?.()
         signal?.removeEventListener('abort', abort)
         notify(rootSessionId)
@@ -144,8 +159,9 @@ export function interactionGate(ctx) {
       function handoff() {
         try { resolve(next()) } catch (error) { reject(error) }
       }
-      const entry = { detail, remove, resolve, cancel, abort, handoff }
+      const entry = { detail, claimed: false, handoffTimer: undefined, remove, resolve, cancel, abort, handoff }
       pending.set(interactionId, entry)
+      arm(entry)
       signal?.addEventListener('abort', abort, { once: true })
       if (approval && detail.callId) {
         const lookup = new AbortController()
@@ -199,7 +215,7 @@ export function interactionGate(ctx) {
     return { ...receipt, settled: cancel ? 'cancelled' : decision ? value : 'answered', status: 'responded' }
   }
   return {
-    modes, respond, waitForActivity,
+    modes, autoHandoff, respond, notify, waitForActivity,
     async awaitPreviews(id, signal) {
       const lookups = [...pending.values()].filter(e => e.detail.rootSessionId === id && e.ready)
       if (!lookups.length || signal.aborted) return
@@ -214,9 +230,39 @@ export function interactionGate(ctx) {
     listPending(id) {
       return [...pending.values()].filter(e => e.detail.rootSessionId === id).map(e => structuredClone(e.detail))
     },
+    claim(rootSessionId, interactionIds) {
+      for (const interactionId of interactionIds) {
+        const entry = pending.get(interactionId)
+        if (!entry || entry.detail.rootSessionId !== rootSessionId) continue
+        entry.claimed = true
+        disarm(entry)
+      }
+    },
+    handoffSession(rootSessionId) {
+      let handedOffCount = 0
+      for (const [, entry] of [...pending]) {
+        if (entry.detail.rootSessionId !== rootSessionId) continue
+        if (!entry.remove()) continue
+        handedOffCount++
+        entry.handoff()
+      }
+      return handedOffCount
+    },
+    setAutoHandoff(rootSessionId, enabled) {
+      autoHandoff.set(rootSessionId, enabled)
+      for (const entry of pending.values()) {
+        if (entry.detail.rootSessionId !== rootSessionId) continue
+        if (enabled) arm(entry)
+        else disarm(entry)
+      }
+    },
+    autoHandoffOf(rootSessionId) {
+      return autoHandoff.get(rootSessionId) ?? (modes.get(rootSessionId) === 'whaleport' ? true : undefined)
+    },
     releaseAll() {
       const entries = [...pending.values()]
       modes.clear()
+      autoHandoff.clear()
       for (const entry of entries) {
         if (entry.remove()) entry.handoff()
       }
@@ -224,6 +270,7 @@ export function interactionGate(ctx) {
     },
     dispose() {
       modes.clear()
+      autoHandoff.clear()
       for (const entry of pending.values()) entry.abort()
       for (const id of waiters.keys()) notify(id)
       for (const remove of off.splice(0)) if (typeof remove === 'function') remove()
