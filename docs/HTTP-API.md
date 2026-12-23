@@ -72,8 +72,8 @@ print(call("models"))
 | `models` | `[provider]` | 按 `provider` 分组的数组；每组含 `models` 或 `error`，每个模型含 `model`、`efforts` 及可选 `defaultEffort` |
 | `permissions` | `[sessionId]` | 预设目录与可选的会话权限 |
 | `respond` | `sessionId`, `interactionId` / `callId`, 一种动作 | 结算或转交回执 |
-| `dispatch` | `cwd, model, prompt, [effort], [permission], [title], [client], [interactionMode]` | 新建独立顶层会话并返回接收回执 |
-| `resume` | `sessionId, prompt, [model], [effort], [permission], [title], [client], [interactionMode]` | 向空闲、未归档的顶层会话追加消息并返回回执 |
+| `dispatch` | `cwd, model, prompt, [effort], [effortMode], [fallbackEffort], [permission], [title], [client], [interactionMode]` | 新建独立顶层会话并返回接收回执 |
+| `resume` | `sessionId, prompt, [model], [effort], [effortMode], [fallbackEffort], [permission], [title], [client], [interactionMode]` | 向空闲、未归档的顶层会话追加消息并返回回执 |
 | `status` | `sessionId` | 获取会话当前最新快照 |
 | `result` | `sessionId` | 与 `status` 相同，有最终答复时包含 `reply` |
 | `wait` | `sessionId, [timeoutMs]` | 等待回合结束后的快照或超时对象；预算 `1`–`1800000` ms，默认 `30000` |
@@ -81,6 +81,7 @@ print(call("models"))
 **参数约束**：
 - **`cwd`**：必须是绝对路径，且恰好匹配一个已登记的工作区根目录。
 - **`model` 与 `effort`**：`model` 须使用 `models` 返回的完整 `provider/model` 路径；传 `effort` 时必须同时传 `model`。`dispatch` 省略 `effort` 时会按模型默认值校验；`resume` 两者都省略时则沿用当前会话的选择。
+- **`effortMode` 与 `fallbackEffort`**：`effortMode` 可选 `fixed`（默认）或 `adaptive`。开启 `adaptive` 后按步骤动态调档（开局规划期高思考 → 执行期降为低档 → 可行动工具报错临时升档 → 超长思考/复读熔断锁低）；`fallbackEffort` 可显式指定降级目标档位（省略时自动选低于基准档的最低非 `off` 档）。启用时回执和快照附带 `effortMode` 与 `fallbackEffort`。
 - **发送前核验**：码头会在派发前核对宿主模型目录、解析后的配置与会话当前选择，任意一项无法确认都会直接报错拒绝发送（注：本机无法预知上游模型供应商内部路由故障）。
 
 ## 权限、标题与接管

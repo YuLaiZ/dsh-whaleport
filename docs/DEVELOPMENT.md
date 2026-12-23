@@ -45,6 +45,8 @@ DSH Settings → /api/whaleport/settings → service / links
 
 `src/core.js` 创建 `src/gate.js` 的 `interactionGate(ctx)`，前置监听 `approval/request` 和 `user-questions/request`。按根会话路由，接管时登记待决项、异步读取参数预览并唤醒 `wait`。`status` 合并这些项、后台提问投影和宿主界面事件。`respond` 按 `interactionId` 在门控层结算或调用 `next()` 转交当前实例的 DSH 界面，按 `callId` 则由核心调用 `userQuestions.answer`。两条问答路径共用 `answerOf`。卸载时取消挂起项、唤醒等待者并移除监听。
 
+`src/core.js` 同时创建 `src/effort.js` 的 `effortController(ctx)`，为显式开启 `effortMode: "adaptive"` 的顶层会话前置监听 `agent/request` 并观察 `llm/stream` 与 `tools/result`，实现开局规划高思考、常规执行降档、可行动工具报错临时升档以及超长思考/复读自动熔断冷却或锁低；未启用自适应的会话与普通手动会话完全不受影响。
+
 ## 兼容与验证
 
 插件要求 DSH 的 Node.js ≥22.15.0，并支持 DSH `>=0.3.0-rc.1 <0.4.0-0`。升级宿主时检查注入服务、模型解析、会话事件、子代理槽位、Workflow 持久事件、设置页加载和内置 Node.js 的定位与启动。

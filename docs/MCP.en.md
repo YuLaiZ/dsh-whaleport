@@ -104,7 +104,7 @@ If you are inspecting or testing raw MCP `tools/call` payloads, use the formats 
 
 3. **Read or follow up (`result` / `resume`)**: Read the latest snapshot with `result`; call `resume` only when sending a new instruction.
 
-**Permissions and interactions**. Call `permissions` with `{}` for presets or `sessionId` for current permissions. Both `dispatch` and `resume` accept `permission`, `title`, `client` and `interactionMode`. An explicit title disables automatic summaries. New sessions default to `whaleport`. Choose `desktop` to handle requests in the DSH interface for this instance. Omit the mode on resume to retain the in-memory route.
+**Permissions and interactions**. Call `permissions` with `{}` for presets or `sessionId` for current permissions. Both `dispatch` and `resume` accept `permission`, `title`, `client`, `interactionMode`, `effortMode` and `fallbackEffort`. An explicit title disables automatic summaries. New sessions default to `whaleport`. Choose `desktop` to handle requests in the DSH interface for this instance. Omit the mode on resume to retain the in-memory route. Set `effortMode: "adaptive"` to dynamically adjust reasoning effort per step (high for initial planning and actionable tool-error recovery, lower during execution and reasoning meltdowns); default is `fixed`.
 
 Check `isError` first. `content[0].text` holds error text on failure or a JSON string on success. Verify delivery before retrying interrupted submissions. On `input-required` check ownership and authorization in `pendingDetails`. This example transfers one WhalePort request to the DSH interface for this instance.
 

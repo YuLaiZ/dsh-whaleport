@@ -65,8 +65,8 @@ whaleport workspaces
 whaleport models [--provider ID]
 whaleport permissions [SESSION]
 whaleport respond SESSION (--interaction-id ID | --call-id ID) ACTION
-whaleport dispatch --model PROVIDER/MODEL [--cwd DIR] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--prompt TEXT] [--wait [--timeout-ms MS]]
-whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--prompt TEXT] [--wait [--timeout-ms MS]]
+whaleport dispatch --model PROVIDER/MODEL [--cwd DIR] [--effort ID] [--effort-mode fixed|adaptive] [--fallback-effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--prompt TEXT] [--wait [--timeout-ms MS]]
+whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--effort-mode fixed|adaptive] [--fallback-effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--prompt TEXT] [--wait [--timeout-ms MS]]
 whaleport status SESSION
 whaleport result SESSION
 whaleport wait SESSION [--timeout-ms MS]
@@ -89,6 +89,7 @@ whaleport mcp [--profile NAME]
 - `--title TEXT` 固定标题并关闭自动摘要，回执含 `title`、`titleTruncated`。标题前缀默认加 `[WPort]`，可多选，顺序固定为「WPort → 客户端 → 接入方式」。全选并传入 `--client Codex` 时显示 `[WPort][Codex][CLI]`。含前缀最多 80 个 UTF-8 字节。
 - 开启标题前缀并勾选「客户端」时，`dispatch` 和显式传入 `--title` 的 `resume` 必须提供客户端短名 `--client`。普通 `resume` 无需提供。
 - `--interaction-mode whaleport|desktop` 控制后续交互。新建默认 `whaleport`，续用时省略会保留当前内存中的路由。
+- `--effort-mode fixed|adaptive` 控制思考强度策略（默认 `fixed`）。设为 `adaptive` 时按会话启用自适应调档：每轮开局规划期（前 2 步）保持高思考，常规执行期自动降为低档（默认选模型支持的最低非 `off` 档，也可用 `--fallback-effort ID` 显式指定），工具执行报错时临时升回高思考排障，触发单步超长思考或复读循环时自动熔断冷却/锁低，且不影响未启用的普通会话。
 
 遇到 `input-required`，从 `pendingDetails` 读取来源，使用顶层会话 ID。`whaleport` 用 `--interaction-id`，`continued` 仅能用 `--call-id` 回答。来源为 `desktop` 时，请在该实例的 DSH 界面中处理。核对 `toolName` 与 `toolArgumentsPreview` 后仅执行已授权的动作。下列命令分别对应不同请求，每次只选一种。
 

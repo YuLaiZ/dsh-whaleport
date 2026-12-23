@@ -65,8 +65,8 @@ whaleport workspaces
 whaleport models [--provider ID]
 whaleport permissions [SESSION]
 whaleport respond SESSION (--interaction-id ID | --call-id ID) ACTION
-whaleport dispatch --model PROVIDER/MODEL [--cwd DIR] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--prompt TEXT] [--wait [--timeout-ms MS]]
-whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--prompt TEXT] [--wait [--timeout-ms MS]]
+whaleport dispatch --model PROVIDER/MODEL [--cwd DIR] [--effort ID] [--effort-mode fixed|adaptive] [--fallback-effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--prompt TEXT] [--wait [--timeout-ms MS]]
+whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--effort-mode fixed|adaptive] [--fallback-effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--prompt TEXT] [--wait [--timeout-ms MS]]
 whaleport status SESSION
 whaleport result SESSION
 whaleport wait SESSION [--timeout-ms MS]
@@ -89,6 +89,7 @@ Both `dispatch` and `resume` accept these options.
 - `--title TEXT` pins the title and disables automatic summaries. Check `title` and `titleTruncated` on the receipt. The prefix defaults to `[WPort]`. Select multiple tags in the fixed order WPort → Client → Method. With all three selected, `--client Codex` gives `[WPort][Codex][CLI]`. Allow 80 UTF-8 bytes including the prefix.
 - When the Client prefix is enabled, `dispatch` and `resume` with an explicit `--title` require a short `--client` name. You can omit it on `resume` without a title.
 - `--interaction-mode whaleport|desktop` routes future interactions. New sessions default to `whaleport`. Omit on resume to keep the current in-memory route.
+- `--effort-mode fixed|adaptive` controls per-session reasoning effort scheduling (default `fixed`). With `adaptive`, each turn keeps the higher effort during initial planning (first 2 steps), drops to a lower effort during routine execution (auto-picking the lowest non-`off` effort below the base effort, or an explicit `--fallback-effort ID`), briefly boosts back on actionable tool errors, and cools down or locks low if a reasoning meltdown or repeat loop is detected—without affecting unmanaged sessions.
 
 On `input-required`, inspect `pendingDetails` and use the root session ID. Use `--interaction-id` for `whaleport` and `--call-id` for `continued` answers only. For `desktop` items, inspect and respond in the DSH interface for this instance. Verify `toolName` and `toolArgumentsPreview` and act only within authorization. Choose one action per request.
 

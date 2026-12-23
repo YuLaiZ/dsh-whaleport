@@ -72,8 +72,8 @@ Brackets mark optional fields. Strings must be nonblank. `timeoutMs` is an integ
 | `models` | `[provider]` | Array grouped by `provider`; each group has `models` or `error`, and each model has `model`, `efforts`, and optional `defaultEffort` |
 | `permissions` | `[sessionId]` | Preset catalog and optional session permissions |
 | `respond` | `sessionId`, `interactionId` / `callId`, one action | Settlement or handoff receipt |
-| `dispatch` | `cwd, model, prompt, [effort], [permission], [title], [client], [interactionMode]` | Create a new top-level session and return a receipt |
-| `resume` | `sessionId, prompt, [model], [effort], [permission], [title], [client], [interactionMode]` | Append a message to an idle, unarchived top-level session and return a receipt |
+| `dispatch` | `cwd, model, prompt, [effort], [effortMode], [fallbackEffort], [permission], [title], [client], [interactionMode]` | Create a new top-level session and return a receipt |
+| `resume` | `sessionId, prompt, [model], [effort], [effortMode], [fallbackEffort], [permission], [title], [client], [interactionMode]` | Append a message to an idle, unarchived top-level session and return a receipt |
 | `status` | `sessionId` | Latest session snapshot |
 | `result` | `sessionId` | Same as `status`, including `reply` when available |
 | `wait` | `sessionId, [timeoutMs]` | Snapshot after waiting or a timeout object; budget `1`–`1,800,000` ms, default `30,000` |
@@ -81,6 +81,7 @@ Brackets mark optional fields. Strings must be nonblank. `timeoutMs` is an integ
 **Parameter rules**:
 - **`cwd`**: Must be an absolute path matching exactly one registered workspace root.
 - **`model` and `effort`**: `model` must use the full `provider/model` route from `models`. Supplying `effort` requires `model`. Omitting `effort` on `dispatch` validates against the model's default; omitting both on `resume` validates and keeps the session's current selection.
+- **`effortMode` and `fallbackEffort`**: `effortMode` accepts `fixed` (default) or `adaptive`. In `adaptive` mode, WhalePort adjusts reasoning effort per step for that session (high for initial planning, lower during routine execution, temporary high boost on actionable tool errors, and automatic low cooldown/turn-lock on reasoning meltdowns or repeat loops). `fallbackEffort` optionally picks an explicit lower non-`off` target effort. Receipts and snapshots include `effortMode` and `fallbackEffort` when active.
 - **Pre-flight checks**: WhalePort verifies the host catalog, resolved configuration, and session selection before dispatching, failing fast if anything cannot be confirmed (though upstream provider routing issues cannot be checked locally).
 
 ## Permissions, titles and routing

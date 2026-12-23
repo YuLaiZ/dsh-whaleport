@@ -42,7 +42,7 @@ Both `dispatch` and `resume` accept an authorized `permission` from `options[].v
 }
 ```
 
-Requires `cwd`, `model` and `prompt`. `effort` is optional. Use an absolute registered root. Encode a newline once in JSON. When supplying a native string, keep the actual line break. Keep the entire request within 1 MiB.
+Requires `cwd`, `model` and `prompt`. `effort` is optional. Optional `effortMode` (`"fixed"` default, or `"adaptive"`) with optional `fallbackEffort` adapts reasoning effort per step for that session without affecting unmanaged sessions. Use an absolute registered root. Encode a newline once in JSON. When supplying a native string, keep the actual line break. Keep the entire request within 1 MiB.
 
 ### resume
 

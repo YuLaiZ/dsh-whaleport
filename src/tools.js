@@ -4,6 +4,7 @@ const flag = { type: 'boolean' }
 const types = {
   timeoutMs: { type: 'integer', minimum: 1, maximum: 1800000 },
   interactionMode: { ...string, enum: ['whaleport', 'desktop'] },
+  effortMode: { ...string, enum: ['fixed', 'adaptive'] },
   decision: { ...string, enum: ['allow-once', 'reject', 'cancel'] },
   approve: flag, cancel: { ...flag, enum: [true] }, handoffToDesktop: { ...flag, enum: [true] },
   selected,
@@ -29,6 +30,8 @@ const fields = {
   cwd: 'Absolute path to a registered DSH workspace root.',
   model: 'Exact provider/model route returned by models.',
   effort: 'Reasoning effort ID supported by the selected model. Requires model.',
+  effortMode: 'Keep reasoning effort fixed (default) or adapt per step (high for planning and error recovery, lower during execution and reasoning meltdowns).',
+  fallbackEffort: 'Lower reasoning effort ID used during adaptive execution and cooldown. Requires effortMode "adaptive".',
   provider: 'Provider ID to filter the model catalog.',
   prompt: 'Full task text, including line breaks and user constraints.',
   sessionId: 'Top-level DSH session ID returned by dispatch.',
@@ -41,12 +44,12 @@ const definitions = {
   dispatch: [
     'Create a top-level session and submit a task asynchronously. Save the returned sessionId.',
     ['cwd', 'model', 'prompt'],
-    ['effort', 'permission', 'title', 'client', 'interactionMode'],
+    ['effort', 'effortMode', 'fallbackEffort', 'permission', 'title', 'client', 'interactionMode'],
   ],
   resume: [
     'Send a new instruction to an idle session. Keeps its model by default. Use wait after a timeout.',
     ['sessionId', 'prompt'],
-    ['model', 'effort', 'permission', 'title', 'client', 'interactionMode'],
+    ['model', 'effort', 'effortMode', 'fallbackEffort', 'permission', 'title', 'client', 'interactionMode'],
   ],
   respond: [
     'Respond to one pending interaction. Supply exactly one locator and one action.',
@@ -110,6 +113,13 @@ export function validate(name, args) {
   const schema = tools.find(t => t.name === name)?.inputSchema
   if (!schema) throw Error('Unknown operation or invalid arguments.')
   check(schema, args, name)
+  if (name === 'dispatch' || name === 'resume') {
+    if (args.fallbackEffort !== undefined && args.effortMode === 'fixed')
+      throw Error('fallbackEffort cannot be used when effortMode is fixed.')
+    if (name === 'dispatch' && args.fallbackEffort !== undefined && args.effortMode !== 'adaptive')
+      throw Error('fallbackEffort requires effortMode "adaptive".')
+    return
+  }
   if (name !== 'respond') return
   if (!!args.interactionId === !!args.callId) throw Error('Specify exactly one of interactionId and callId.')
   const actions = [args.decision, args.answers, args.selected || args.custom, args.approve, args.cancel, args.handoffToDesktop]

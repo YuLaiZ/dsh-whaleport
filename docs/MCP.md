@@ -104,7 +104,7 @@
 
 3. **读取结果或续用（`result` / `resume`）**：`result` 读取最新快照，需要追加新指令时才调用 `resume`。
 
-**权限与交互**。`permissions` 传 `{}` 列出预设，传 `sessionId` 查询当前权限。`dispatch` 和 `resume` 都接受 `permission`、`title`、`client` 和 `interactionMode`。显式标题关闭自动摘要。新建默认 `whaleport`，可指定 `desktop`，续用省略则保留内存中的路由。
+**权限与交互**。`permissions` 传 `{}` 列出预设，传 `sessionId` 查询当前权限。`dispatch` 和 `resume` 都接受 `permission`、`title`、`client`、`interactionMode`、`effortMode` 和 `fallbackEffort`。显式标题关闭自动摘要。新建默认 `whaleport`，可指定 `desktop`，续用省略则保留内存中的路由。设为 `effortMode: "adaptive"` 时按步骤动态调档（开局规划高思考 → 执行期降为低档 → 可行动工具报错临时升档 → 超长思考/复读熔断锁低），默认 `fixed`。
 
 先检查 `isError`。`content[0].text` 在失败时为错误文本，成功时为 JSON 字符串。提交中断先核实投递情况。遇到 `input-required`，检查 `pendingDetails` 的来源和授权。下例把一项 WhalePort 请求转交该实例的 DSH 界面。
 

@@ -1,5 +1,6 @@
 import { titleSettings } from './local.js'
 import { interactionGate, questionsOf, answerOf } from './gate.js'
+import { effortController, resolveAdaptiveTargets } from './effort.js'
 import { validate } from './tools.js'
 import { realpathSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -142,14 +143,16 @@ function titleTracker(ctx, controller, fallbackMs) {
   }
 }
 
-export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 } = {}) {
+export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, effort: effortOptions } = {}) {
   const { llm, sessionController: controller, workspaceRegistry } = ctx
   const gate = interactionGate(ctx)
+  const adaptive = effortController(ctx, effortOptions)
   let releaseVersion = 0
   function modeOf(id) {
     const interactionMode = gate.modes.get(id)
     return interactionMode ? { interactionMode } : {}
   }
+  const effortOf = (id) => adaptive.describe(id)
   const titles = titleTracker(ctx, controller, fallbackMs)
   const permissionOf = agent => {
     const permission = agent && ctx.get?.('permissionPresets')?.current(agent.session)
@@ -295,7 +298,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
       activeChildren: active,
       occupiedSlots,
       workflows,
-      pending, pendingDetails, ...modeOf(sessionId),
+      pending, pendingDetails, ...modeOf(sessionId), ...effortOf(sessionId),
     }
     if (pending.length || pendingDetails.some(d => d.source !== 'continued')) return { ...base, status: 'input-required' }
     if (children.some((c) => c.kind === 'diagnostic')) throw Error('Cannot verify subagent status.')
@@ -346,9 +349,16 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
   async function send(input, fresh, settings) {
     // A submission spanning a service stop must not restore interception.
     const version = releaseVersion
-    const { cwd, model, effort, prompt, interactionMode } = input
+    const { cwd, model, effort, effortMode, fallbackEffort, prompt, interactionMode } = input
     if (interactionMode !== undefined && !['whaleport', 'desktop'].includes(interactionMode))
       throw Error('Invalid interactionMode.')
+    if (effortMode !== undefined && !['fixed', 'adaptive'].includes(effortMode))
+      throw Error('Invalid effortMode.')
+    if (fallbackEffort !== undefined) text(fallbackEffort, 'fallbackEffort')
+    if (effortMode === 'fixed' && fallbackEffort !== undefined)
+      throw Error('fallbackEffort cannot be used when effortMode is fixed.')
+    if (fresh && fallbackEffort !== undefined && effortMode !== 'adaptive')
+      throw Error('fallbackEffort requires effortMode "adaptive".')
     text(prompt, 'prompt')
     const { permission, title, client } = input
     const presets = ctx.get?.('permissionPresets')
@@ -365,12 +375,23 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
       requested = prefixed(text(cleanTitle(text(title, 'title')), 'title'), prefix)
     }
     let sessionId = fresh ? undefined : text(input.sessionId, 'sessionId')
+    if (!fresh && fallbackEffort !== undefined && effortMode === undefined && !adaptive.has(sessionId))
+      throw Error('fallbackEffort requires effortMode "adaptive".')
     let target
+    let plannedAdaptive
     if (fresh || model !== undefined) {
       const [provider, ...rest] = text(model, 'model').split('/')
       target = { provider: text(provider, 'provider'), model: text(rest.join('/'), 'model') }
       if (effort !== undefined) target.reasoningEffort = text(effort, 'effort')
       target = await verify(llm, target)
+      if (effortMode === 'adaptive') {
+        const info = await metadata(llm, target.provider, target.model)
+        const baseEffort = target.reasoningEffort ?? info.defaultEffort
+        const { highEffort, lowEffort } = resolveAdaptiveTargets(info, baseEffort, fallbackEffort)
+        plannedAdaptive = { provider: target.provider, model: target.model, highEffort, lowEffort }
+      } else if (effortMode === 'fixed' || !fresh) {
+        plannedAdaptive = null
+      }
     } else if (effort !== undefined) throw Error('Specify model together with effort.')
     if (fresh) {
       const path = isAbsolute(text(cwd, 'cwd')) && physical(cwd)
@@ -381,12 +402,23 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
     if (submitting.has(sessionId)) throw Error('A submission is already in progress.')
     submitting.add(sessionId)
     const previousMode = gate.modes.get(sessionId)
+    const previousAdaptive = adaptive.snapshot(sessionId)
     try {
       requireWritable(sessionId)
       const { agent, error } = await controller.resolveAgent(sessionId)
       if (!agent) throw error ?? Error('Session unavailable.')
       requireRoot(agent.session.header)
       if (!target) target = await verify(llm, { ...agent.model.current() })
+      if (plannedAdaptive === undefined) {
+        if (effortMode === 'adaptive' || (effortMode === undefined && fallbackEffort !== undefined && adaptive.has(sessionId))) {
+          const info = await metadata(llm, target.provider, target.model)
+          const baseEffort = target.reasoningEffort ?? info.defaultEffort
+          const { highEffort, lowEffort } = resolveAdaptiveTargets(info, baseEffort, fallbackEffort)
+          plannedAdaptive = { provider: target.provider, model: target.model, highEffort, lowEffort }
+        } else if (effortMode === 'fixed') {
+          plannedAdaptive = null
+        }
+      }
       if (!fresh && ['running', 'input-required'].includes((await status({ sessionId })).status))
         throw Error('Session busy. Wait or handle pending input in DSH.')
       requireWritable(sessionId)
@@ -413,15 +445,18 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
       } else if (fresh) titles.track(sessionId, prefix)
       const requestId = randomUUID()
       if (version === releaseVersion && (fresh || interactionMode)) gate.modes.set(sessionId, interactionMode ?? 'whaleport')
+      if (plannedAdaptive) adaptive.set(sessionId, plannedAdaptive)
+      else if (plannedAdaptive === null) adaptive.delete(sessionId)
       const receipt = await controller.prompt(
         { sessionId, requestId, mode: 'queue', content: [{ type: 'text', text: prompt }] },
         AbortSignal.timeout(30000),
       )
       if (!receipt.accepted) throw Error('DSH did not confirm receipt.')
-      return { sessionId, requestId, status: 'accepted', selection: target, ...details, ...modeOf(sessionId) }
+      return { sessionId, requestId, status: 'accepted', selection: target, ...details, ...modeOf(sessionId), ...effortOf(sessionId) }
     } catch (e) {
       if (version === releaseVersion && previousMode) gate.modes.set(sessionId, previousMode)
       else gate.modes.delete(sessionId)
+      adaptive.restore(sessionId, previousAdaptive)
       if (fresh) titles.cancel(sessionId)
       throw Error(sessionId + ' · ' + e.message)
     } finally {
@@ -463,7 +498,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
         signal.throwIfAborted()
       }
     } catch (e) {
-      if (timer.aborted) return { sessionId, status: 'timeout', ...modeOf(sessionId), ...permissionOf(ctx.agents.get(sessionId)) }
+      if (timer.aborted) return { sessionId, status: 'timeout', ...modeOf(sessionId), ...effortOf(sessionId), ...permissionOf(ctx.agents.get(sessionId)) }
       throw e
     } finally {
       cycle?.abort()
@@ -493,6 +528,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000 }
     },
     dispose() {
       gate.dispose()
+      adaptive.dispose()
       titles.dispose()
     },
     dispatch: (i, signal, settings) => send(i, true, settings),

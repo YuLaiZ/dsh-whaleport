@@ -56,7 +56,7 @@ async function call(name, args, signal, source = 'cli', profile, onProfile) {
 async function main(argv) {
   let profile
   const valueOptions = new Set([
-    '--cwd', '--provider', '--model', '--effort', '--prompt', '--permission', '--title', '--client', '--timeout-ms',
+    '--cwd', '--provider', '--model', '--effort', '--effort-mode', '--fallback-effort', '--prompt', '--permission', '--title', '--client', '--timeout-ms',
     '--interaction-mode', '--interaction-id', '--call-id', '--decision', '--feedback', '--custom', '--answers-json', '--selected',
   ])
   for (let i = 0; i < argv.length && argv[i] !== '--'; i++) {
@@ -91,6 +91,9 @@ Tasks:
                                 Send a follow-up instruction to an existing session
 
 Options for dispatch and resume:
+  --effort-mode fixed|adaptive  Keep effort fixed (default) or adapt per step (high for planning
+                                and error recovery, lower during execution and meltdowns)
+  --fallback-effort ID          Lower effort ID for adaptive execution/cooldown (with adaptive)
   --interaction-mode whaleport|desktop
                                 Route interactions (dispatch defaults to whaleport)
   --permission PRESET           Apply a listed session preset (never custom)
@@ -143,7 +146,7 @@ Notes:
     allowPositionals: true,
     options: {
       ...Object.fromEntries(
-        ['cwd', 'provider', 'model', 'effort', 'prompt', 'permission', 'title', 'client', 'timeout-ms'].map((k) => [k, { type: 'string' }]),
+        ['cwd', 'provider', 'model', 'effort', 'effort-mode', 'fallback-effort', 'prompt', 'permission', 'title', 'client', 'timeout-ms'].map((k) => [k, { type: 'string' }]),
       ),
       wait: { type: 'boolean' },
       'interaction-mode': { type: 'string' },
@@ -161,7 +164,7 @@ Notes:
   if (positionals.length > 1 || (wait && !send) || (ms !== undefined && !wait && name !== 'wait'))
     throw Error('Invalid arguments. Run "whaleport --help" to see usage.')
   if (positionals.length) input.sessionId = positionals[0]
-  for (const key of ['interaction-mode', 'interaction-id', 'call-id', 'handoff-to-desktop']) {
+  for (const key of ['effort-mode', 'fallback-effort', 'interaction-mode', 'interaction-id', 'call-id', 'handoff-to-desktop']) {
     if (!Object.hasOwn(input, key)) continue
     input[key.replace(/-(.)/g, (_, c) => c.toUpperCase())] = input[key]
     delete input[key]

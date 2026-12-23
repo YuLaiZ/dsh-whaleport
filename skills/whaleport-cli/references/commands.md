@@ -31,6 +31,7 @@ TASK
 - `dispatch` requires `--model`. `--cwd` defaults to the current directory. Relative paths resolve from the caller's directory.
 - Both send commands accept `--prompt TEXT` or read stdin when that option is absent. A quoted heredoc keeps shell variables and backticks literal. Use a file redirect for exact forwarding. Keep the encoded JSON request within 1 MiB.
 - `--effort` requires `--model`. Use an effort ID listed for that route.
+- Optional `--effort-mode adaptive` (default `fixed`) adjusts reasoning effort per step for that session (high for initial planning and actionable tool-error recovery, lower during routine execution and reasoning meltdowns). Pass `--fallback-effort ID` to override the auto-selected lower non-`off` effort.
 - `--wait` sends once and then waits. `--timeout-ms` applies to the wait only.
 
 ## Add a follow-up

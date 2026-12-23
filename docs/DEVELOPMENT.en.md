@@ -45,6 +45,8 @@ DSH Settings → /api/whaleport/settings → service / links
 
 `src/core.js` creates `interactionGate(ctx)` from `src/gate.js`. It prepends handlers for `approval/request` and `user-questions/request` and routes by root session. Held items wake `wait` and tool arguments load asynchronously. `status` combines held items, continued question projections and host UI events. For `respond`, the gate settles an `interactionId` or calls `next()` for handoff to the current DSH interface. Core routes a `callId` to `userQuestions.answer`. Both question paths share `answerOf`. Disposal aborts pending items, wakes waiters and removes listeners.
 
+`src/core.js` also creates `effortController(ctx)` from `src/effort.js`. For top-level sessions opted into `effortMode: "adaptive"`, it prepends an `agent/request` handler and observes `llm/stream` and `tools/result` to keep initial planning high, drop to a lower effort during execution, briefly boost on actionable tool errors, and cool down or lock low on reasoning meltdowns or repeat loops—leaving unmanaged and fixed-effort sessions untouched.
+
 ## Compatibility and verification
 
 The plugin requires Node.js ≥22.15.0 and supports DSH `>=0.3.0-rc.1 <0.4.0-0`. When upgrading DSH, check injected services, model resolution, session events, subagent slots, persisted workflow events, settings UI loading, and discovery and launch of the bundled Node.js.

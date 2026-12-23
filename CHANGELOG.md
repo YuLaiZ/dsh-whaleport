@@ -4,6 +4,16 @@
 
 本文件记录 `@yulaiz/dsh-whaleport`（大肥鱼码头）各版本的用户可见变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased]
+
+### 简体中文
+
+- **按会话自适应思考强度（`effortMode: "adaptive"`）**：`dispatch` 与 `resume` 新增可选参数 `effortMode`（`fixed` | `adaptive`，默认 `fixed`）与 `fallbackEffort`（CLI 为 `--effort-mode` / `--fallback-effort`）。启用后通过前置 `agent/request` 钩子与 `llm/stream` / `tools/result` 观测，实现每轮开局规划期高思考、执行期自动降为低档、可行动工具报错临时升档排障、以及单步超长思考或复读循环自动熔断冷却/锁低；未启用会话与手动会话完全零影响。
+
+### English
+
+- **Opt-in per-session adaptive reasoning effort (`effortMode: "adaptive"`)**: Added optional `effortMode` (`fixed` | `adaptive`, default `fixed`) and `fallbackEffort` parameters to `dispatch` and `resume` (`--effort-mode` / `--fallback-effort` in the CLI). When enabled, WhalePort prepends an `agent/request` handler and observes `llm/stream` and `tools/result` to keep initial planning high, lower effort during routine execution, temporarily boost on actionable tool errors, and automatically cool down or lock low on reasoning meltdowns or repeat loops—leaving fixed and unmanaged sessions untouched.
+
 ## [0.1.1] - 2026-12-19
 
 ### 简体中文
