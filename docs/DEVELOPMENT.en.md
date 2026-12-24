@@ -1,6 +1,6 @@
-# Development
+# WhalePort Development
 
-[Home](../README.en.md) · [简体中文](DEVELOPMENT.md)
+[Home](../README.en.md) · [CLI](CLI.en.md) · [HTTP API](HTTP-API.en.md) · [MCP](MCP.en.md) · **Development** · [简体中文](DEVELOPMENT.md)
 
 ## Build from source
 
@@ -30,19 +30,20 @@ CLI and MCP stdio automatically select the only running instance. With multiple 
 ## Request paths
 
 ```mermaid
-flowchart LR
-    CLI["CLI (bin/whaleport.mjs)"] --> V1["POST /v1/*"]
-    MCPStdio["MCP stdio (whaleport mcp)"] --> V1
-    HTTP["HTTP client"] --> V1
-    MCPHttp["MCP Streamable HTTP"] --> MCP["POST /mcp"]
-    SettingsUI["DSH Settings UI (src/client.js)"] --> SettingsAPI["/api/whaleport/settings"]
+flowchart TB
+    subgraph Clients["Clients & Settings UI"]
+        CLI["CLI / MCP stdio"]
+        HTTP["HTTP / MCP HTTP"]
+        UI["Settings UI (src/client.js)"]
+    end
 
-    V1 --> Index["src/index.js + src/tools.js<br/>(auth & 13-tool validation)"]
-    MCP --> Index
-    Index --> Core["src/core.js<br/>(operations / titleTracker / errorTracker)"]
-    Core <--> Gate["src/gate.js<br/>(interactionGate + 60s autoHandoff)"]
-    Core --> DSH["DSH Host<br/>(workspaceRegistry / llm / sessionController / subagents / jobs / permissionPresets / userQuestions / typertGateway)"]
-    SettingsAPI --> Local["src/local.js<br/>(connection files / managed launchers / Skill links)"]
+    CLI -->|"POST /v1/*"| Index["src/index.js + src/tools.js<br/>auth & 13-tool validation"]
+    HTTP -->|"POST /v1/* or /mcp"| Index
+    UI -->|"/api/whaleport/settings"| Local["src/local.js<br/>connection / launchers / Skills"]
+
+    Index --> Core["src/core.js<br/>operations / trackers"]
+    Core <--> Gate["src/gate.js<br/>gate & 60s autoHandoff"]
+    Core --> DSH["DSH Host services<br/>sessions / models / subagents / jobs / presets"]
 ```
 
 - `src/client.js` loads the settings UI in the host. `src/index.js` registers the host settings route, manages loopback, authentication, and ports, and passes source and title-prefix settings to `src/core.js`. `src/local.js` handles connection paths, managed CLI launchers, and Skill directory links. Both launchers share `SHIM_VERSION`. Increment it only when installed scripts need an update. WhalePort treats unversioned managed scripts as version 0 and upgrades only older scripts when their paths are valid.
@@ -63,3 +64,10 @@ The plugin requires Node.js ≥22.15.0 and supports DSH `>=0.3.0-rc.1 <0.4.0-0`.
 Tests use a simulated host and jsdom to check the plugin. CLI and MCP tests use real loopback connections and subprocesses. The package script writes a tgz to `dist/`, installs offline with a temporary HOME and empty cache, and checks guides, assets, repeated installation, and a simulated upgrade.
 
 For API changes update the [CLI guide](CLI.en.md), [MCP guide](MCP.en.md), [HTTP API guide](HTTP-API.en.md), affected Skills, and [changelog](../CHANGELOG.md).
+
+## Before contributing
+
+- **Keep scope clear**: Check whether a proposed feature belongs in WhalePort's scheduling and control layer. Runtime stream interception or automated policies often fit better as a separate DSH plugin.
+- **Check target host source**: When adding host event hooks or relying on runtime behavior, verify against the DSH source within `engines.dsh`.
+- **Separate verification sources**: State clearly what was covered by the simulated host tests and what was verified against a live DSH Desktop or Web instance.
+- **Sync guides and tests**: When changing an operation contract or field, update all three bilingual guides, affected Skills, and `test/guides.test.js`.

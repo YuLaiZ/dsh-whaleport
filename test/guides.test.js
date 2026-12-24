@@ -114,3 +114,95 @@ test('帮助、双语指南和三套 Skill 说明多实例选择', () => {
     assert.ok(skill.includes(kind === 'http' ? 'connection.web.json' : '--profile'))
   }
 })
+
+test('双语 CLI、HTTP API 与 MCP 手册的参数表覆盖全部 13 个操作及输入字段', () => {
+  const cliFlagOf = {
+    provider: '--provider',
+    sessionId: 'SESSION',
+    cwd: '--cwd',
+    query: '--query',
+    limit: '--limit',
+    model: '--model',
+    effort: '--effort',
+    permission: '--permission',
+    title: '--title',
+    client: '--client',
+    prompt: '--prompt',
+    interactionMode: '--interaction-mode',
+    autoHandoff: '--auto-handoff',
+    timeoutMs: '--timeout-ms',
+    agentId: '--agent',
+    sinceCursor: '--since-cursor',
+    interactionId: '--interaction-id',
+    callId: '--call-id',
+    decision: '--decision',
+    answers: '--answers-json',
+    selected: '--selected',
+    custom: '--custom',
+    approve: '--approve',
+    feedback: '--feedback',
+    cancel: '--cancel',
+    handoffToDesktop: '--handoff-to-desktop',
+  }
+  const sectionOf = (content, name) => {
+    const re = new RegExp(`^(?:#{3,4}\\s+[^\\n\`]*\`${name}\`\\s*$|- \\*\\*(?:\`[^\`]+\`\\s*/\\s*)*\`${name}\`)`, 'm')
+    const match = re.exec(content)
+    assert.ok(match, `missing section for ${name}`)
+    const rest = content.slice(match.index)
+    const next = rest.slice(match[0].length).search(/\n(?:#{2,4}\s|- \*\*`)/)
+    return next < 0 ? rest : rest.slice(0, match[0].length + next)
+  }
+  const tableKeysOf = (section) => {
+    const keys = new Set()
+    const lines = section.split('\n')
+    let inBody = false
+    for (const line of lines) {
+      if (!line.startsWith('|')) {
+        inBody = false
+        continue
+      }
+      if (/^\|\s*:?-{3,}/.test(line)) {
+        inBody = true
+        continue
+      }
+      if (!inBody) continue
+      const firstCell = line.split('|')[1] ?? ''
+      for (const [, code] of firstCell.matchAll(/`([^`]+)`/g)) {
+        const token = code.trim().split(/\s+/)[0]
+        if (token) keys.add(token)
+      }
+    }
+    return keys
+  }
+  for (const suffix of ['.md', '.en.md']) {
+    const zh = suffix === '.md'
+    const cli = read('docs/CLI' + suffix)
+    const http = read('docs/HTTP-API' + suffix)
+    const mcp = read('docs/MCP' + suffix)
+    const allCliKeys = new Set()
+    for (const tool of tools) {
+      const cliKeys = tableKeysOf(sectionOf(cli, tool.name))
+      for (const key of cliKeys) allCliKeys.add(key)
+      const httpKeys = tableKeysOf(sectionOf(http, tool.name))
+      const mcpKeys = tableKeysOf(sectionOf(mcp, tool.name))
+      for (const prop of Object.keys(tool.inputSchema.properties)) {
+        const flag = cliFlagOf[prop]
+        assert.ok(flag, `unmapped CLI flag for ${prop}`)
+        assert.ok(cliKeys.has(flag), `docs/CLI${suffix} ${tool.name} table missing ${flag}`)
+        assert.ok(httpKeys.has(prop), `docs/HTTP-API${suffix} ${tool.name} table missing ${prop}`)
+        assert.ok(mcpKeys.has(prop), `docs/MCP${suffix} ${tool.name} table missing ${prop}`)
+      }
+    }
+    for (const flag of ['--wait', '--until-done', '--no-auto-handoff', '--reject-plan', '--stdin']) {
+      assert.ok(allCliKeys.has(flag), `docs/CLI${suffix} table missing ${flag}`)
+    }
+    for (const [label, guide] of [['CLI', cli], ['HTTP-API', http], ['MCP', mcp]]) {
+      assert.doesNotMatch(guide, /\|\s*(?:默认强度|Default effort)\s*\|/, `docs/${label}${suffix} stale effort default`)
+      assert.match(guide, zh ? /权限题不接受反馈文本/ : /Permission questions do not accept feedback text/,
+        `docs/${label}${suffix} missing feedback restriction`)
+    }
+    for (const field of ['rootSessionId', 'answerableRemotely', 'toolArgumentsPreview', 'multiSelect', 'intent', 'seq', 'time']) {
+      assert.ok(http.includes(`\`${field}\``), `docs/HTTP-API${suffix} missing response field ${field}`)
+    }
+  }
+})

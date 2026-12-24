@@ -1,10 +1,20 @@
-# 连接 MCP
+# WhalePort MCP
 
-[返回首页](../README.md) · [English](MCP.en.md)
+[返回首页](../README.md) · [CLI](CLI.md) · [HTTP API](HTTP-API.md) · **MCP** · [开发指南](DEVELOPMENT.md) · [English](MCP.en.md)
 
-配好 MCP 后，Claude Code、Cursor、Codex 这些客户端就能直接呼出大肥鱼干活、看进度和取结果。保持 DSH 运行，在 DSH 设置 →「大肥鱼码头」的「接入方式」里切到「MCP」，按你的客户端选择传输方式，也可单独安装 [MCP Skill](../skills/whaleport-mcp/SKILL.md) 让 AI 助手更顺手地派活。
+让 Claude Code、Cursor、Codex 等支持 MCP 的 AI 助手直接给本机的大肥鱼派活，查进度、处理审批、拿结果、继续原会话。
 
-两种方式提供的工具完全一致，日常使用推荐 `stdio`：
+## 快速接入
+
+1. 打开 DSH 设置 →「大肥鱼码头」，确认「服务」显示「运行中」。
+2. 在「接入方式」中切换到「MCP」。
+3. 根据客户端支持的传输方式复制配置，添加到 MCP 客户端中。日常使用推荐 `stdio`。
+
+如果希望 AI 助手掌握任务派发、权限评估、审批处理和长任务跟进规则，可以同时安装 [MCP Skill](../skills/whaleport-mcp/SKILL.md)。
+
+### 选择传输方式
+
+两种方式提供的工具完全一致：
 
 | 传输方式 | 适用场景 | 配置方式 |
 | --- | --- | --- |
@@ -13,13 +23,15 @@
 
 在设置页点击「查看配置 JSON」即可展开查看生成的配置格式（具体合并位置以各客户端配置文件为准）。
 
-## stdio
+## 选择实例
+
+在 `~/.dsh/whaleport/` 下，Desktop 使用 `connection.json`（默认端口 `17431`），Web 使用 `connection.web.json`（`17432`），其他实例使用 `connection.<profile>.json`（首次启动分配空闲端口）。Desktop 使用内置 Node.js。找不到内置运行时时，Web 使用启动服务的 Node.js。
 
 设置页生成的 `stdio` 配置始终绑定当前实例。`args` 末尾包含 `"--profile", "<profile>"`，例如 Desktop 使用 `"--profile", "desktop"`，Web 使用 `"--profile", "web"`。每次调用工具都会重新检查指定实例，停服后不会切换到其他实例。
 
 手动运行 `whaleport mcp` 时，只有一个实例运行可省略 `--profile`。多个实例运行时，命令会列出名称，请用 `--profile <name>` 指定目标。Streamable HTTP 请从目标实例复制地址与令牌。
 
-在 `~/.dsh/whaleport/` 下，Desktop 使用 `connection.json`（默认端口 `17431`），Web 使用 `connection.web.json`（`17432`），其他实例使用 `connection.<profile>.json`（首次启动分配空闲端口）。Desktop 使用内置 Node.js。找不到内置运行时时，Web 使用启动服务的 Node.js。
+## stdio
 
 点击「复制给 AI」，把说明直接发给支持 MCP 的 AI 客户端即可让它自动完成配置；如果需要重启或重载客户端才能生效，助手会提示你。
 
@@ -69,12 +81,12 @@
 }
 ```
 
-## 验证是否接通
+## 验证连接
 
 配置完成并重启/重载客户端后，可以通过以下两步确认已经真正连上本机 DSH：
 
-1. 检查客户端的 MCP 工具列表，确认 `whaleport` 下出现了 `workspaces`、`models`、`permissions`、`sessions`、`respond`、`dispatch`、`resume`、`configure`、`stop`、`status`、`wait`、`result`、`progress` 共 13 个工具。
-2. 在对话里直接让 AI 帮你“查询一下 DSH 当前有哪些工作区和可用模型”。如果能正确返回列表（`stdio` 模式仅列出工具还不足以说明连上服务），就说明一切就绪。
+1. 检查客户端的 MCP 工具列表，确认 `whaleport` 下出现了 `workspaces`、`models`、`permissions`、`sessions`、`dispatch`、`resume`、`configure`、`stop`、`status`、`progress`、`wait`、`result`、`respond` 共 13 个工具。
+2. 在对话里让 AI 帮你“查询一下 DSH 当前有哪些工作区和可用模型”，确认能返回实际列表（`stdio` 模式下仅列出工具名还不足以说明已连上服务）。
 
 ## 完整工具与参数参考
 
@@ -96,11 +108,11 @@
 | `resume` | 向空闲顶层会话追加新指令 | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
 | `configure` | 运行态修改权限、交互归属、自动转交、模型或推理强度 | `sessionId` + 以下至少一项 | `permission`, `interactionMode`, `autoHandoff`, `model`, `effort` |
 | `stop` | 取消会话当前活跃的根回合 | `sessionId` | 无 |
-| `respond` | 答复或转交一项待决交互 | `sessionId` + 一个定位字段 + 一种动作 | `interactionId`, `callId`, `decision`, `answers`, `selected`, `custom`, `approve`, `feedback`, `cancel`, `handoffToDesktop` |
 | `status` | 只读查看聚合快照与运行期错误 | `sessionId` | 无 |
 | `progress` | 只读查看最新步骤摘要与活跃子代理 | `sessionId` | `limit`, `agentId`, `sinceCursor` |
 | `wait` | 等待回合、子代理与 Workflow 收工或返回待决交互 | `sessionId` | `timeoutMs` |
 | `result` | 只读读取最新状态与最终答复 | `sessionId` | 无 |
+| `respond` | 答复或转交一项待决交互 | `sessionId` + 一个定位字段 + 一种动作 | `interactionId`, `callId`, `decision`, `answers`, `selected`, `custom`, `approve`, `feedback`, `cancel`, `handoffToDesktop` |
 
 ### 发现工具：`workspaces` / `models` / `permissions` / `sessions`
 
@@ -177,7 +189,7 @@
 | `interactionMode` | 至少一项 | `"whaleport"` \| `"desktop"` | 不修改 | 切到 `desktop` 会把该会话下全部 WhalePort 挂起项一次性转交当前实例的 DSH 界面并返回 `handedOffCount`；切回只接管后续新交互。 |
 | `autoHandoff` | 至少一项 | 布尔值 | 保留旧值 | 仅存于内存，插件重载后重置。 |
 | `model` | 至少一项 | 非空字符串 | 不修改 | 完整 `provider/model` 路由；单独传 `model` 时回落至该模型默认强度。 |
-| `effort` | 至少一项 | 非空字符串 | 默认强度 | 目标或当前模型支持的强度；可单独传入以沿用当前模型（会话无模型记录时报错）。 |
+| `effort` | 至少一项 | 非空字符串 | 不修改；指定新模型时使用该模型默认强度 | 目标或当前模型支持的强度；可单独传入以沿用当前模型（会话无模型记录时报错）。 |
 
 `configure` 先校验预设与模型路由（任一失败立即短路，不改权限、不切交互模式、不改自动转交、不转交挂起项），再应用权限。传 `model` / `effort` 时写入根会话的 `model/selection`（不改全局默认），结果中的 `selection` 表示会话已记录的选择：运行中或等待审批时下一 step 生效，空闲时下次 `resume` 生效，不打断当前请求或同一 step 内的重试（重试期要立即换模型仍需先 `stop` 再 `resume`）。
 
@@ -188,24 +200,6 @@
 | `sessionId` | 是 | 非空字符串 | — | 取消当前活跃的根回合（保留排队消息）。 |
 
 返回 `accepted: true`，或根回合已空闲/已卸载时返回 `accepted: false` 与 `alreadyIdle: true`；两者都附带最新快照，子代理或 Workflow 仍在运行时不会被取消。
-
-### 待决交互工具：`respond`
-
-使用顶层 `rootSessionId` 作为 `sessionId`。**`interactionId` 与 `callId` 必须二选一；以下 6 组动作必须单选其一。**
-
-| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
-| --- | --- | --- | --- | --- |
-| `sessionId` | 是 | 非空字符串 | — | 顶层 `rootSessionId`。 |
-| `interactionId` | 二选一 | 非空字符串 | — | `source: "whaleport"` 的交互 ID。 |
-| `callId` | 二选一 | 非空字符串 | — | 仅用于 `source: "continued"` 的后台提问；不可与 `decision`、`cancel`、`handoffToDesktop` 同时使用。 |
-| `decision` | 动作单选 | `"allow-once"` \| `"reject"` \| `"cancel"` | — | 工具审批决定。 |
-| `approve` | 动作单选 | 布尔值 | — | 批准（`true`）或拒绝（`false`）单个计划或权限题。 |
-| `feedback` | 否 | 非空字符串 | — | 仅当 `approve: false` 时允许附带拒绝反馈。 |
-| `selected` | 动作单选 | 不重复非空字符串数组（≥1 项） | — | 单题选中的原始选项标签；可与 `custom` 组合。 |
-| `custom` | 动作单选 | 非空字符串 | — | 单题自由文本答案；可与 `selected` 组合。 |
-| `answers` | 动作单选 | 对象数组（≥1 项） | — | 每项为 `{id, selected?, custom?}`，`id` 不得重复，且至少含 `selected` 或 `custom` 之一（`additionalProperties: false`）。 |
-| `cancel` | 动作单选 | `true` | — | 取消阻塞提问。 |
-| `handoffToDesktop` | 动作单选 | `true` | — | 将该项单向转交当前实例的 DSH 界面。 |
 
 ### 监控与结果工具：`status` / `progress` / `wait` / `result`
 
@@ -238,6 +232,24 @@
 | 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
 | `sessionId` | 是 | 非空字符串 | — | 只读，与 `status` 相同，有最终答复时包含 `reply`。 |
+
+### 待决交互工具：`respond`
+
+使用顶层 `rootSessionId` 作为 `sessionId`。**`interactionId` 与 `callId` 必须二选一；以下 6 组动作必须单选其一。**
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `sessionId` | 是 | 非空字符串 | — | 顶层 `rootSessionId`。 |
+| `interactionId` | 二选一 | 非空字符串 | — | `source: "whaleport"` 的交互 ID。 |
+| `callId` | 二选一 | 非空字符串 | — | 仅用于 `source: "continued"` 的后台提问；不可与 `decision`、`cancel`、`handoffToDesktop` 同时使用。 |
+| `decision` | 动作单选 | `"allow-once"` \| `"reject"` \| `"cancel"` | — | 工具审批决定。 |
+| `approve` | 动作单选 | 布尔值 | — | 批准（`true`）或拒绝（`false`）单个计划或权限题。 |
+| `feedback` | 否 | 非空字符串 | — | 仅用于拒绝计划时附带反馈，要求 `approve: false`；权限题不接受反馈文本。 |
+| `selected` | 动作单选 | 不重复非空字符串数组（≥1 项） | — | 单题选中的原始选项标签；可与 `custom` 组合。 |
+| `custom` | 动作单选 | 非空字符串 | — | 单题自由文本答案；可与 `selected` 组合。 |
+| `answers` | 动作单选 | 对象数组（≥1 项） | — | 每项为 `{id, selected?, custom?}`，`id` 不得重复，且至少含 `selected` 或 `custom` 之一（`additionalProperties: false`）。 |
+| `cancel` | 动作单选 | `true` | — | 取消阻塞提问。 |
+| `handoffToDesktop` | 动作单选 | `true` | — | 将该项单向转交当前实例的 DSH 界面。 |
 
 ### 调试调用示例
 
@@ -289,4 +301,4 @@
 
 **60 秒自动转交**：`autoHandoff` 控制 `whaleport` 模式下无人领取的交互是否在 60 秒后自动转交当前实例的 DSH 界面：新建默认 `true`，`resume` 和 `configure` 省略保留旧值；只有 `wait` 返回该交互才停止计时，`status`、`result`、`sessions`、`progress` 保持只读。交互领取与自动转交时序图见 [HTTP API 手册](HTTP-API.md#权限标题与接管)。
 
-**错误透传**：`status`、`wait`、`result` 原样透传 DSH 的错误原文与字段：回合终态失败放在 `error`（`message`、`code`、HTTP `status`、`providerRetryAfterMs`、`requestId`、`offloadImages`）；宿主仍在重试或子代理失败而根回合继续运行时，快照保持真实 `running` 并附带 `runtimeErrors`（含来源 `sessionId`、`isSubagent`、`retrying` 等），`wait` 遇到未通知过的错误会立即返回。不要仅凭 429 认定额度耗尽，要结合原文判断；确认后告知受影响的会话、模型和状态并询问下一步，保留原会话，未经用户决定不重试、不切模型/供应商/账户、不降推理强度、不重新派发或自行接管。宿主仍在重试时不可直接 `resume`；用户要暂停只 `stop`；仅当用户明确要求切换模型继续时，先 `stop` 确认可续用再 `resume`。完整回执与快照字段表见 [HTTP API 手册](HTTP-API.md#回执和状态)。
+**错误透传**：`status`、`wait`、`result` 原样透传 DSH 的错误原文与字段：回合终态失败放在 `error`（`message`、`code`、HTTP `status`、`providerRetryAfterMs`、`requestId`、`offloadImages`）；宿主仍在重试或子代理失败而根回合继续运行时，快照保持真实 `running` 并附带 `runtimeErrors`（含来源 `sessionId`、`isSubagent`、`retrying` 等），`wait` 遇到未通知过的错误会立即返回。不要仅凭 429 认定额度耗尽，要结合原文判断；确认后告知受影响的会话、模型和状态并询问下一步，保留原会话，未经用户决定不重试、不切模型/供应商/账户、不降推理强度、不重新派发或自行接管。宿主仍在重试时不可直接 `resume`；用户要暂停只 `stop`；仅当用户明确要求切换模型继续时，先 `stop` 确认可续用再 `resume`。完整 `pendingDetails` / `questions` 字段表见 [HTTP API 手册](HTTP-API.md#处理待决交互)，回执、快照及 `progress` 字段表见 [回执和状态](HTTP-API.md#回执和状态)。

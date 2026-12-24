@@ -1,6 +1,6 @@
-# 开发指南
+# WhalePort 开发指南
 
-[返回首页](../README.md) · [English](DEVELOPMENT.en.md)
+[返回首页](../README.md) · [CLI](CLI.md) · [HTTP API](HTTP-API.md) · [MCP](MCP.md) · **开发指南** · [English](DEVELOPMENT.en.md)
 
 ## 从源码构建
 
@@ -30,19 +30,20 @@ CLI 和 MCP stdio 自动连接唯一运行的实例。多个实例同时运行�
 ## 调用路径
 
 ```mermaid
-flowchart LR
-    CLI["CLI (bin/whaleport.mjs)"] --> V1["POST /v1/*"]
-    MCPStdio["MCP stdio (whaleport mcp)"] --> V1
-    HTTP["HTTP client"] --> V1
-    MCPHttp["MCP Streamable HTTP"] --> MCP["POST /mcp"]
-    SettingsUI["DSH Settings UI (src/client.js)"] --> SettingsAPI["/api/whaleport/settings"]
+flowchart TB
+    subgraph Clients["客户端与设置页"]
+        CLI["CLI / MCP stdio"]
+        HTTP["HTTP / MCP HTTP"]
+        UI["设置页 (src/client.js)"]
+    end
 
-    V1 --> Index["src/index.js + src/tools.js<br/>(认证与 13 工具参数校验)"]
-    MCP --> Index
-    Index --> Core["src/core.js<br/>(operations / titleTracker / errorTracker)"]
-    Core <--> Gate["src/gate.js<br/>(interactionGate + 60s autoHandoff)"]
-    Core --> DSH["DSH Host<br/>(workspaceRegistry / llm / sessionController / subagents / jobs / permissionPresets / userQuestions / typertGateway)"]
-    SettingsAPI --> Local["src/local.js<br/>(连接配置 / 托管脚本 / Skill 链接)"]
+    CLI -->|"POST /v1/*"| Index["src/index.js + src/tools.js<br/>认证与 13 工具校验"]
+    HTTP -->|"POST /v1/* 或 /mcp"| Index
+    UI -->|"/api/whaleport/settings"| Local["src/local.js<br/>连接配置 / 脚本 / Skill"]
+
+    Index --> Core["src/core.js<br/>operations / trackers"]
+    Core <--> Gate["src/gate.js<br/>门控与 60s 转交"]
+    Core --> DSH["DSH 宿主服务<br/>会话 / 模型 / 子代理 / Workflow / 权限"]
 ```
 
 - `src/client.js` 在宿主中加载设置页。`src/index.js` 注册宿主设置路由，管理回环监听、认证和端口，并将来源与标题前缀配置传给 `src/core.js`。`src/local.js` 处理连接文件路径、托管启动脚本和 Skill 目录链接。macOS 和 Windows 启动脚本共用 `SHIM_VERSION`。只有已安装的脚本需要更新时才递增这个数字。插件加载时将无版本标记的托管脚本视为版本 0，路径有效时只升级旧版本。
@@ -63,3 +64,10 @@ flowchart LR
 测试用模拟宿主和 jsdom 检查插件，并通过真实回环连接和子进程验证 CLI 和 MCP。打包脚本将 tgz 写入 `dist/`，在临时 HOME 和空缓存中离线安装，核对文档、资源、重复安装及模拟升级。
 
 接口变更时同步更新 [CLI 手册](CLI.md)、[MCP 手册](MCP.md)、[HTTP API 手册](HTTP-API.md)、受影响的 Skill 和[变更记录](../CHANGELOG.md)。
+
+## 提交贡献前
+
+- **确认职责边界**：先判断新功能是否属于 WhalePort 的调度与控制职责；涉及宿主内部流式拦截或自动策略时，先评估是否更适合做成独立 DSH 插件。
+- **核对目标版本宿主源码**：新增宿主事件监听或依赖运行态行为时，对照 `engines.dsh` 支持范围内的实际 DSH 源码确认接口约束。
+- **区分验证来源**：说明哪些结论来自模拟宿主测试，哪些经过真实 DSH Desktop / Web 实例验证。
+- **同步文档与测试**：变更操作契约或参数时，同步三端中英文手册、受影响的 Skill 及 `test/guides.test.js`。

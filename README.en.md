@@ -26,6 +26,8 @@ Three companion Agent Skills teach your other AI assistants how to boss Whale-ch
 - **Who sent this one?** Combine title tags in the fixed order `WPort → Client → Method`, as in `[WPort][Codex][CLI] Check logs`. Leave the title blank and WhalePort adds the tags once DSH generates a summary. With Client selected, WhalePort checks for a short `client` name before creating a session so a missing name won’t leave an empty chat behind.
 - **Teach an AI to fish.** Install the managed CLI and the three Skills (`whaleport-cli`, `whaleport-mcp`, and `whaleport-http`) individually in Settings, or click “Copy instructions for AI” to have your assistant do it. The CLI uses DSH’s own Node.js runtime. All three Skills default to read-only dispatch and follow a three-tier approval policy.
 
+**[CLI guide](./docs/CLI.en.md) · [HTTP API reference](./docs/HTTP-API.en.md) · [MCP tool reference](./docs/MCP.en.md) · [Development](./docs/DEVELOPMENT.en.md) · [Changelog](./CHANGELOG.md)**
+
 ---
 
 ## Install
@@ -60,9 +62,9 @@ whaleport mcp --profile web
 
 Under **Connection methods**, three lanes sit side by side—use whichever fits best, or keep all three open:
 
-- **Command line (CLI)** (Recommended): Dispatch jobs, check progress, and pull results straight from your terminal with `whaleport`. Add the [CLI Skill](./skills/whaleport-cli/SKILL.md) if you want other AI assistants to drive DSH via CLI too.
-- **MCP**: Built for MCP-native clients like Claude Code, Cursor, and Codex. Supports stdio (recommended—no manual token setup, supports AI-assisted setup) and Streamable HTTP, plus an optional [MCP Skill](./skills/whaleport-mcp/SKILL.md).
-- **HTTP API**: Ready for local scripts or your own tools. Settings gives you the base URL, a copy-ready `curl` snippet, and the full operation list, along with an optional [HTTP API Skill](./skills/whaleport-http/SKILL.md).
+- **[Command line (CLI)](./docs/CLI.en.md)** (Recommended): Dispatch jobs, check progress, and pull results straight from your terminal with `whaleport`. Add the [CLI Skill](./skills/whaleport-cli/SKILL.md) if you want other AI assistants to drive DSH via CLI too.
+- **[MCP](./docs/MCP.en.md)**: Built for MCP-native clients like Claude Code, Cursor, and Codex. Supports stdio (recommended—no manual token setup, supports AI-assisted setup) and Streamable HTTP, plus an optional [MCP Skill](./skills/whaleport-mcp/SKILL.md).
+- **[HTTP API](./docs/HTTP-API.en.md)**: Ready for local scripts or your own tools. Settings gives you the base URL, a copy-ready `curl` snippet, and the full operation list, along with an optional [HTTP API Skill](./skills/whaleport-http/SKILL.md).
 
 ![CLI connection lane and CLI Skill](docs/images/lane-cli.png)
 
@@ -106,18 +108,30 @@ TASK
 
 *(If the **Client** title prefix is enabled in Settings, also pass `--client <name>` on `dispatch` or on `resume` with `--title`.)*
 
-Grab the returned `sessionId` and `profile` and plug the ID in for `SESSION` below to check progress, wait for completion, read the reply, keep the thread going, or change settings and stop mid-run:
+Save `sessionId` and `profile` from the receipt, then replace `SESSION` below with that `sessionId` as needed (pass `--profile <name>` when multiple instances are running):
+
+**Inspect and wait on an existing task**
 
 ```sh
 whaleport status SESSION
 whaleport progress SESSION
 whaleport wait SESSION --timeout-ms 60000
 whaleport result SESSION
-whaleport resume SESSION --permission read-only --prompt 'Review the latest changes.' --wait
-whaleport sessions --limit 10
-whaleport configure SESSION --interaction-mode desktop
-whaleport stop SESSION
 ```
+
+**Continue the same session**
+
+```sh
+whaleport resume SESSION --permission read-only --prompt 'Review the latest changes.' --wait
+```
+
+**Other on-demand commands**
+
+| Action | Example |
+| --- | --- |
+| Locate a session | `whaleport sessions --limit 10` |
+| Change runtime settings | `whaleport configure SESSION --interaction-mode desktop` |
+| Cancel the active root turn | `whaleport stop SESSION` |
 
 `dispatch` and `resume` return as soon as the job is queued. Add `--wait` to print the receipt on `stderr` and the final result on `stdout`. A wait timeout never cancels the background run—just call `wait` again with the same `sessionId`. For multi-hour jobs, pass `--timeout-ms` up to 24 hours or `--until-done` (HTTP and MCP still cap each request at 30 minutes).
 
@@ -140,55 +154,42 @@ whaleport stop SESSION
 
 ## Task and session recovery lifecycle
 
-The diagram below traces the full loop from dispatch, background execution, interaction routing and 60-second auto-handoff, and error passthrough to reopening the original session after a client exit or context compaction:
+Overview:
 
 ```mermaid
 flowchart TD
-    A["Caller dispatches DSH task and saves receipt"] --> B["DSH keeps running"]
-    B --> C{"What happens during execution"}
-
-    C -->|"Normal progress"| B
-    C -->|"Approval or question"| D{"Interaction routing"}
-    C -->|"Error or retry"| E["Pass through DSH error details"]
-    C -->|"Completed"| F["Keep final reply"]
-
-    D -->|"desktop"| G["Handle in this DSH instance UI"]
-    D -->|"whaleport"| H{"Claimed by caller"}
-
-    H -->|"Claimed via wait"| I["Caller decides or asks user"]
-    H -->|"Unclaimed for 60s with autoHandoff"| G
-
-    G --> B
-    I --> B
-
-    E --> J{"Caller still tracking"}
-    J -->|"Yes"| K["Judge cause from raw text<br/>Ask user if quota exhausted"]
-    J -->|"No"| L["Keep error state for later lookup"]
-
-    L --> M["Reopen original caller session"]
-    F --> M
-    B -. "Client exit / compaction" .-> M
-
-    M --> N{"Receipt sessionId available"}
-    N -->|"Yes"| O["Call status with profile + sessionId"]
-    N -->|"Missing or multiple"| P["Locate lightly with sessions"]
-    P --> O
-
-    O --> Q{"Actual state"}
-    Q -->|"Still running"| R["Continue with configure / progress / wait"]
-    Q -->|"Waiting for input"| S["Check pendingDetails and respond if authorized"]
-    Q -->|"Failed or error"| K
-    Q -->|"Completed"| T["Read reply with result"]
-
-    K --> U{"User decision"}
-    U -->|"Continue after recovery"| V["resume original session"]
-    U -->|"Switch model"| V
-    U -->|"Pause"| W["Keep original session"]
+    A["dispatch a task<br/>Save profile and sessionId"] --> B["DSH runs in background"]
+    B --> C{"Check or wait"}
+    C -->|"Running"| D["progress to inspect<br/>configure or stop as needed"]
+    D --> B
+    C -->|"Input required"| E["respond<br/>or handle in DSH UI"]
+    E --> B
+    C -->|"Completed"| F["result to read reply"]
+    C -->|"Error"| G["Read error and decide next step"]
 ```
 
-## Guides
+<details>
+<summary>Expand to view: resuming an original session after client exit, compaction, or interruption</summary>
 
-[CLI guide](./docs/CLI.en.md) · [MCP guide](./docs/MCP.en.md) · [HTTP API guide](./docs/HTTP-API.en.md) · [Development](./docs/DEVELOPMENT.en.md) · [Changelog](./CHANGELOG.md)
+```mermaid
+flowchart TD
+    A["Reopen caller session"] --> B{"Receipt saved?"}
+    B -->|"Yes"| C["Call status with profile + sessionId"]
+    B -->|"No"| D["Locate session with sessions"]
+    D --> C
+    C --> E{"Current state"}
+    E -->|"Running"| F["progress or wait"]
+    E -->|"Input required"| G["Inspect pendingDetails"]
+    E -->|"Completed"| H["Read reply with result"]
+    E -->|"Failed"| I["Review error and ask user"]
+    I -->|"Approved and idle"| J["resume original session"]
+```
+
+</details>
+
+- See the sequence diagrams in the [HTTP API reference](./docs/HTTP-API.en.md#permissions-titles-and-routing) for routing and 60-second auto-handoff. With auto-handoff disabled, WhalePort keeps holding the request until answered, cancelled by the host, or released when the service stops.
+- Never `resume` directly while the host is still retrying (`retrying: true`). To switch models immediately during a retry, `stop` first, confirm the session is idle and reusable, then `resume`.
+- Terminal root errors persist in DSH session events and survive restarts. Runtime retries and some subagent errors live in plugin memory, clear once recovered, and reset on plugin reload.
 
 ## Artwork
 

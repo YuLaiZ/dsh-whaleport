@@ -26,6 +26,8 @@
 - **谁派的活，一眼就知道。** 标题前缀可以多选，顺序固定为 `WPort → 客户端 → 接入方式`，例如 `[WPort][Codex][CLI] 检查日志`。没填标题时，等自动摘要生成后再补前缀。勾选「客户端」后，WhalePort 会在新建会话前检查 `client` 短名，漏填时不会留下空会话。
 - **授人以鱼，不如教 AI 使唤鱼。** 设置页可分别安装托管 CLI 和三套 Skill（`whaleport-cli`、`whaleport-mcp`、`whaleport-http`），也可以点「复制给 AI」让助手代装。CLI 直接用 DSH 的 Node.js，无需另装。三套 Skill 默认按只读权限派活，内置三级审批规则。
 
+**[CLI 命令手册](./docs/CLI.md) · [HTTP API 参考](./docs/HTTP-API.md) · [MCP 工具参考](./docs/MCP.md) · [开发指南](./docs/DEVELOPMENT.md) · [变更记录](./CHANGELOG.md)**
+
 ---
 
 ## 安装
@@ -60,9 +62,9 @@ whaleport mcp --profile web
 
 设置页的「接入方式」摆好了三条并行通道，顺手哪条用哪条，也可以全开着：
 
-- **命令行（CLI）**（默认推荐）：终端里直接用 `whaleport` 派活、催进度、收结果；想让别的 AI 助手也会敲命令来找大肥鱼，记得把 [CLI Skill](./skills/whaleport-cli/SKILL.md) 也装上。
-- **MCP**：给 Claude Code、Cursor、Codex 这类原生支持 MCP 的客户端准备。支持 stdio（推荐，免手配令牌，还能让 AI 代配）和 Streamable HTTP，可按需加装 [MCP Skill](./skills/whaleport-mcp/SKILL.md)。
-- **HTTP API**：适合本机脚本或你自己的程序直接调用。设置页现成备好了接口地址、`curl` 示例和接口清单，同样提供 [HTTP API Skill](./skills/whaleport-http/SKILL.md)。
+- **[命令行（CLI）](./docs/CLI.md)**（默认推荐）：终端里直接用 `whaleport` 派活、催进度、收结果；想让别的 AI 助手也会敲命令来找大肥鱼，记得把 [CLI Skill](./skills/whaleport-cli/SKILL.md) 也装上。
+- **[MCP](./docs/MCP.md)**：给 Claude Code、Cursor、Codex 这类原生支持 MCP 的客户端准备。支持 stdio（推荐，免手配令牌，还能让 AI 代配）和 Streamable HTTP，可按需加装 [MCP Skill](./skills/whaleport-mcp/SKILL.md)。
+- **[HTTP API](./docs/HTTP-API.md)**：适合本机脚本或你自己的程序直接调用。设置页现成备好了接口地址、`curl` 示例和接口清单，同样提供 [HTTP API Skill](./skills/whaleport-http/SKILL.md)。
 
 ![命令行（CLI）接入与 CLI Skill](docs/images/lane-cli.png)
 
@@ -106,18 +108,30 @@ TASK
 
 *(如果设置页勾选了「客户端」前缀，新建会话或显式传 `--title` 时记得带上 `--client <客户端短名>`。)*
 
-记下回执里的 `sessionId` 和 `profile`，换掉下面的 `SESSION`，就能随时催进度、等收工、拿成果，沿着同一个会话继续追问，或者中途改配置、叫停：
+记下回执里的 `sessionId` 和 `profile`，把下面命令中的 `SESSION` 替换为该 `sessionId` 按需执行（多实例同时运行时附带 `--profile <name>`）：
+
+**查看和等待已有任务**
 
 ```sh
 whaleport status SESSION
 whaleport progress SESSION
 whaleport wait SESSION --timeout-ms 60000
 whaleport result SESSION
-whaleport resume SESSION --permission read-only --prompt '复评最新改动' --wait
-whaleport sessions --limit 10
-whaleport configure SESSION --interaction-mode desktop
-whaleport stop SESSION
 ```
+
+**需要继续原会话时**
+
+```sh
+whaleport resume SESSION --permission read-only --prompt '复评最新改动' --wait
+```
+
+**其他按需操作**
+
+| 场景 | 命令示例 |
+| --- | --- |
+| 定位原会话 | `whaleport sessions --limit 10` |
+| 运行态改配置 | `whaleport configure SESSION --interaction-mode desktop` |
+| 取消当前根回合 | `whaleport stop SESSION` |
 
 `dispatch` 和 `resume` 默认递完单就立刻返回；带上 `--wait` 会先把回执打到 `stderr`，等大肥鱼干完活再把最终结果打到 `stdout`。`wait` 超时不会取消后台任务，拿同一个 `sessionId` 再等一轮就行；几小时的长活可以用 `--timeout-ms` 给到最长 24 小时，或者用 `--until-done` 一直等到收工（HTTP 和 MCP 单次仍是最长 30 分钟）。
 
@@ -140,55 +154,42 @@ whaleport stop SESSION
 
 ## 任务与会话恢复生命周期
 
-从派发任务、后台执行、审批归属与 60 秒自动转交、错误透传，到客户端退出或上下文压缩后重新打开原会话继续跟进，完整闭环如下：
+主流程概览：
 
 ```mermaid
 flowchart TD
-    A["调用方派发 DSH 任务并保存回执"] --> B["DSH 持续执行"]
-    B --> C{"执行过程中发生什么"}
-
-    C -->|"正常运行"| B
-    C -->|"需要审批或提问"| D{"审批归属"}
-    C -->|"出现错误或重试"| E["完整透传 DSH 错误信息"]
-    C -->|"执行完成"| F["保留最终结果"]
-
-    D -->|"desktop"| G["当前 DSH 实例界面处理"]
-    D -->|"whaleport"| H{"调用方是否已接收"}
-
-    H -->|"已由 wait 领取"| I["调用方裁决或询问用户"]
-    H -->|"60 秒无人领取且开启 autoHandoff"| G
-
-    G --> B
-    I --> B
-
-    E --> J{"调用方是否在线跟进"}
-    J -->|"是"| K["调用方结合原文判断原因<br/>确认额度耗尽时询问用户"]
-    J -->|"否"| L["保留错误状态供后续查询"]
-
-    L --> M["重开原调用方会话"]
-    F --> M
-    B -. "客户端退出 / 上下文压缩" .-> M
-
-    M --> N{"原回执 sessionId 是否可用"}
-    N -->|"是"| O["按原 profile + sessionId 查 status"]
-    N -->|"缺失或多任务"| P["sessions 轻量定位"]
-    P --> O
-
-    O --> Q{"当前真实状态"}
-    Q -->|"仍在执行"| R["按需 configure / progress / wait 继续跟进"]
-    Q -->|"等待审批"| S["查看 pendingDetails 并按授权处理"]
-    Q -->|"失败或报错"| K
-    Q -->|"已经完成"| T["result 读取结果"]
-
-    K --> U{"用户决定"}
-    U -->|"恢复后继续"| V["resume 原会话"]
-    U -->|"切换模型"| V
-    U -->|"暂停"| W["保留原会话"]
+    A["dispatch 派发任务<br/>保存 profile 和 sessionId"] --> B["DSH 后台执行"]
+    B --> C{"查看或等待任务"}
+    C -->|"仍在运行"| D["progress 查看进展<br/>按需 configure 或 stop"]
+    D --> B
+    C -->|"需要交互"| E["respond 处理<br/>或在 DSH 界面处理"]
+    E --> B
+    C -->|"执行完成"| F["result 获取结果"]
+    C -->|"出现错误"| G["读取错误并决定下一步"]
 ```
 
-## 文档导航
+<details>
+<summary>展开查看：客户端退出、上下文压缩或任务中断后如何继续跟进原会话</summary>
 
-[CLI 手册](./docs/CLI.md) · [MCP 手册](./docs/MCP.md) · [HTTP API 手册](./docs/HTTP-API.md) · [开发指南](./docs/DEVELOPMENT.md) · [变更记录](./CHANGELOG.md)
+```mermaid
+flowchart TD
+    A["重新打开调用方会话"] --> B{"是否保留原回执"}
+    B -->|"有"| C["按原 profile 和 sessionId 查询 status"]
+    B -->|"没有"| D["sessions 查找原会话"]
+    D --> C
+    C --> E{"会话当前状态"}
+    E -->|"运行中"| F["progress 查看或 wait 跟进"]
+    E -->|"等待交互"| G["检查 pendingDetails"]
+    E -->|"已完成"| H["result 获取结果"]
+    E -->|"已失败"| I["核对错误并询问用户"]
+    I -->|"确认继续且已空闲"| J["resume 原会话"]
+```
+
+</details>
+
+- 审批归属与 60 秒自动转交的时序详见 [HTTP API 手册](./docs/HTTP-API.md#权限标题与接管)；关闭自动转交后，审批会由 WhalePort 持续持有，直到被处理、宿主取消或服务释放。
+- 宿主仍在重试（`retrying: true`）时不能直接 `resume`；要在重试期立即切换模型，须先 `stop` 确认会话空闲可续用再 `resume`。
+- 根回合终态错误随 DSH 会话落盘，可冷读恢复；运行期重试和部分子代理错误保存在插件内存中，已恢复的临时错误会被清理，插件重载也会清空内存状态。
 
 ## 美术致谢
 

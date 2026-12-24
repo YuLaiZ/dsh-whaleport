@@ -1,21 +1,35 @@
-# Local HTTP API
+# WhalePort HTTP API
 
-[Home](../README.en.md) · [简体中文](HTTP-API.md)
+[Home](../README.en.md) · [CLI](CLI.en.md) · **HTTP API** · [MCP](MCP.en.md) · [Development](DEVELOPMENT.en.md) · [简体中文](HTTP-API.md)
 
-Want to skip CLI and MCP? Any local script or app can send a JSON POST request to hand off tasks to DSH anytime.
+Call the local HTTP API from your scripts or programs to delegate tasks to DSH, check progress, handle approvals, collect results, and manage sessions.
 
-## Connection and authentication
+## Quick setup
 
-Open DSH Settings → **WhalePort**, confirm **Service** is running, and switch to **HTTP API** under **Connection methods**. Settings displays the base URL, **Auth** details, a copyable `curl` example, and the **API endpoints** reference. You can also install [HTTP API Skill](../skills/whaleport-http/SKILL.md) independently without the CLI or MCP.
+1. Open DSH Settings → **WhalePort** and make sure **Service** shows **Running**.
+2. Switch to **HTTP API** under **Connection methods**.
+3. Expand **Example request** and click **Copy example** to get the `curl` command for this instance.
+
+The HTTP API works on its own without the CLI or MCP. If you want AI assistants to follow the dispatch, permission, approval, and long-task rules, install the [HTTP API Skill](../skills/whaleport-http/SKILL.md) as well.
+
+### Verify the connection
+
+Click **Copy token**, replace `<TOKEN>` in the example with this instance's access token locally, then run it in your terminal. Returning your registered DSH workspace list confirms the connection.
+
+Never paste the real token into AI chats or public logs.
+
+## Choose an instance
+
+Under `~/.dsh/whaleport/`, Desktop uses `connection.json` (default port `17431`), Web uses `connection.web.json` (`17432`), and other profiles use `connection.<profile>.json` (a free port on first start).
+
+The paths and examples below target Desktop. For Web, replace the filename in both examples with `connection.web.json`. Always pair the port and token from the same file. The read-only fields `profile` and `pid` identify the instance and process. Unlike the CLI and MCP stdio (which select instances with `--profile`), the HTTP API connects directly to the URL from the chosen connection file and never switches between instances.
+
+## Requests and authentication
 
 **Request rules**:
 - Append `/operation` to the base URL (e.g. `http://127.0.0.1:17431/v1`) and send a `POST` request (no query strings or trailing slashes).
 - Include `Content-Type: application/json` and `Authorization: Bearer <TOKEN>` headers.
 - Send a JSON object up to 1 MiB. Only local, non-browser requests are accepted.
-
-Under `~/.dsh/whaleport/`, Desktop uses `connection.json` (default port `17431`), Web uses `connection.web.json` (`17432`), and other profiles use `connection.<profile>.json` (a free port on first start).
-
-The paths and examples below target Desktop. For Web, replace the filename in both examples with `connection.web.json`. Always pair the port and token from the same file. The read-only fields `profile` and `pid` identify the instance and process. Unlike the CLI and MCP stdio (which select instances with `--profile`), the HTTP API connects directly to the URL from the chosen connection file and never switches between instances.
 
 **Reading the live connection file**: Hard-coded ports and tokens break when you change the port or regenerate the token. Local scripts under the same user account can read the live connection file instead:
 - macOS: `~/.dsh/whaleport/connection.json`
@@ -72,15 +86,15 @@ Brackets mark optional fields. Strings must be nonblank. `timeoutMs` and `limit`
 | `models` | `[provider]` | Array grouped by `provider`; each group has `models` or `error`, and each model has `model`, `efforts`, and optional `defaultEffort` |
 | `permissions` | `[sessionId]` | Preset catalog and optional session permissions |
 | `sessions` | `[cwd], [query], [limit]` | Light summaries of top-level sessions by recent activity, without activating cold ones |
-| `respond` | `sessionId`, `interactionId` / `callId`, one action | Settlement or handoff receipt |
 | `dispatch` | `cwd, model, prompt, [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | Create a new top-level session and return a receipt |
 | `resume` | `sessionId, prompt, [model], [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | Append a message to an idle, unarchived top-level session and return a receipt |
 | `configure` | `sessionId`, at least one of `permission` / `interactionMode` / `autoHandoff` / `model` / `effort` | Applied values (including the recorded `selection`) and the latest snapshot |
 | `stop` | `sessionId` | Cancel receipt (`accepted` or `alreadyIdle`) and the latest snapshot |
 | `status` | `sessionId` | Latest session snapshot |
-| `result` | `sessionId` | Same as `status`, including `reply` when available |
 | `progress` | `sessionId, [limit], [agentId], [sinceCursor]` | Latest step summaries, cursor, and (root only) active subagent summaries, read-only; `limit` is `1`–`50`, default `10` |
 | `wait` | `sessionId, [timeoutMs]` | Snapshot after waiting, a runtime error that needs attention, or a timeout object; budget `1`–`1,800,000` ms, default `30,000` |
+| `result` | `sessionId` | Same as `status`, including `reply` when available |
+| `respond` | `sessionId`, `interactionId` / `callId`, one action | Settlement or handoff receipt |
 
 **Parameter rules**:
 - **`cwd`**: Must be an absolute path matching exactly one registered workspace root.
@@ -157,7 +171,7 @@ All request bodies reject extra fields (`additionalProperties: false`); string f
 | `interactionMode` | At least one | `"whaleport"` \| `"desktop"` | Unchanged | Switching to `desktop` hands every WhalePort-held pending item of that session over once. |
 | `autoHandoff` | At least one | Boolean | Keep old value | Memory only; resets on plugin reload. |
 | `model` | At least one | Non-empty string | Unchanged | Exact `provider/model`; `model` alone falls back to that model's default effort. |
-| `effort` | At least one | Non-empty string | Default effort | Supported by target or current model; `effort` alone keeps the current model. |
+| `effort` | At least one | Non-empty string | Unchanged; model default when changing model | Supported by target or current model; `effort` alone keeps the current model. |
 
 - **`stop`**:
 
@@ -165,27 +179,9 @@ All request bodies reject extra fields (`additionalProperties: false`); string f
 | --- | --- | --- | --- | --- |
 | `sessionId` | Yes | Non-empty string | — | Target top-level session ID; subagent and side sessions are rejected. |
 
-#### Pending interactions: `respond`
-
-Supply exactly one of `interactionId` or `callId`, and exactly one action group (`decision`, `approve`, `selected`/`custom`, `answers`, `cancel`, `handoffToDesktop`).
-
-| Field | Required | Type / range | Default | Notes & constraints |
-| --- | --- | --- | --- | --- |
-| `sessionId` | Yes | Non-empty string | — | Top-level `rootSessionId`. |
-| `interactionId` | One of two | Non-empty string | — | Interaction ID for `source: "whaleport"`. |
-| `callId` | One of two | Non-empty string | — | Only for `source: "continued"`; cannot combine with `decision`, `cancel`, or `handoffToDesktop`. |
-| `decision` | One action | `"allow-once"` \| `"reject"` \| `"cancel"` | — | One-time tool approval decision. |
-| `approve` | One action | Boolean | — | Approve or decline one plan or permission question. |
-| `feedback` | No | Non-empty string | — | Only valid when `approve: false`. |
-| `selected` | One action | Unique non-empty string array (≥1) | — | Selected exact labels for one question; may combine with `custom`. |
-| `custom` | One action | Non-empty string | — | Free text for one question; may combine with `selected`. |
-| `answers` | One action | Object array (≥1) | — | Items `{id, selected?, custom?}` with unique `id` and at least one of `selected` or `custom`. |
-| `cancel` | One action | `true` | — | Cancel a blocking question. |
-| `handoffToDesktop` | One action | `true` | — | Transfer this item once to the DSH interface for this instance. |
-
 #### Monitoring and results: `status` / `progress` / `wait` / `result`
 
-- **`status` / `result`**:
+- **`status`**:
 
 | Field | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
@@ -207,6 +203,30 @@ Supply exactly one of `interactionId` or `callId`, and exactly one action group 
 | `sessionId` | Yes | Non-empty string | — | Only a `wait` returning `input-required` with that `interactionId` counts as a claim. |
 | `timeoutMs` | No | Integer `1`–`1800000` | `30000` | Single-request wait budget, capped at 30 minutes. |
 
+- **`result`**:
+
+| Field | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `sessionId` | Yes | Non-empty string | — | Top-level session ID. Read-only; same as `status`, including `reply` when available. |
+
+#### Pending interactions: `respond`
+
+Supply exactly one of `interactionId` or `callId`, and exactly one action group (`decision`, `approve`, `selected`/`custom`, `answers`, `cancel`, `handoffToDesktop`).
+
+| Field | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `sessionId` | Yes | Non-empty string | — | Top-level `rootSessionId`. |
+| `interactionId` | One of two | Non-empty string | — | Interaction ID for `source: "whaleport"`. |
+| `callId` | One of two | Non-empty string | — | Only for `source: "continued"`; cannot combine with `decision`, `cancel`, or `handoffToDesktop`. |
+| `decision` | One action | `"allow-once"` \| `"reject"` \| `"cancel"` | — | One-time tool approval decision. |
+| `approve` | One action | Boolean | — | Approve or decline one plan or permission question. |
+| `feedback` | No | Non-empty string | — | Only for feedback when declining a plan; requires `approve: false`. Permission questions do not accept feedback text. |
+| `selected` | One action | Unique non-empty string array (≥1) | — | Selected exact labels for one question; may combine with `custom`. |
+| `custom` | One action | Non-empty string | — | Free text for one question; may combine with `selected`. |
+| `answers` | One action | Object array (≥1) | — | Items `{id, selected?, custom?}` with unique `id` and at least one of `selected` or `custom`. |
+| `cancel` | One action | `true` | — | Cancel a blocking question. |
+| `handoffToDesktop` | One action | `true` | — | Transfer this item once to the DSH interface for this instance. |
+
 ## Permissions, titles and routing
 
 - `permissions` returns `available`, `defaultPreset` and `options`. Supply a top-level `sessionId` for `current.sessionId` and `current.preset`. Known non-custom presets also expose `sandbox` and `approval`. An unavailable service returns `{"available":false,"defaultPreset":null,"options":[]}`.
@@ -215,9 +235,10 @@ Supply exactly one of `interactionId` or `callId`, and exactly one action group 
 - Select multiple prefix tags in the fixed order WPort → Client → Method. In local settings, `titlePrefixEnabled` defaults to true and `titlePrefixParts` defaults to `["whaleport"]`. The array must be nonempty. WhalePort removes duplicates and orders tags by `whaleport`, `client`, then `tool`. Legacy `titlePrefixMode` counts as one selection.
 - When the Client prefix is enabled, `dispatch` and `resume` with an explicit `title` require a short `client` name. You can omit it on `resume` without a title. WhalePort strips square brackets and keeps up to 16 UTF-8 bytes. If a required name is missing or empty after cleaning, the API returns HTTP 400 before creating a session or sending a message. With all three selected, an example is `[WPort][Codex][HTTP]`. On `/v1`, `X-WhalePort-Source` recognizes `cli` and `mcp` and otherwise uses HTTP. Tags are for attribution only.
 - `interactionMode` accepts `whaleport` (dispatch default, intercepting new approvals and questions for the root and its children) or `desktop`. Omit on resume to retain the in-memory route. Recheck after plugin reload. Receipts and snapshots include `permission`, `interactionMode`, and `autoHandoff` when available; dispatch and resume receipts also carry `profile`, the instance that actually took the request.
-- **60-second auto-handoff**: In `whaleport` mode each new interaction has its own timer. If no external `wait` claims it within 60 seconds, it hands off to the DSH interface for this instance (only the display location changes; it never approves, escalates, or answers). Only a `wait` that returns `input-required` carrying that `interactionId` counts as a claim and stops the timer; `status`, `result`, `sessions`, `progress`, and internal checks stay truly read-only and neither claim nor cancel it. If `status` reveals an approval you must keep while asking the user, call `wait` once to claim it before asking. The switch resets with a plugin reload.
+- **60-second auto-handoff**: In `whaleport` mode each new interaction has its own timer. If no external `wait` claims it within 60 seconds, it hands off to the DSH interface for this instance (only the display location changes; it never approves, escalates, or answers). Only a `wait` that returns `input-required` carrying that `interactionId` counts as a claim and stops the timer (disconnecting after a claim does not restart the timer); `status`, `result`, `sessions`, `progress`, and internal checks stay read-only and neither claim nor cancel it. If `status` reveals an approval you must keep while asking the user, call `wait` once to claim it before asking. The switch resets with a plugin reload.
 
-**Normal tracking (claimed via `wait`, protected from auto-handoff)**:
+<details>
+<summary>Expand to view: normal tracking (claimed via wait, no 60-second auto-handoff)</summary>
 
 ```mermaid
 sequenceDiagram
@@ -231,14 +252,17 @@ sequenceDiagram
     W-->>C: input-required
     Note over W: Mark interaction as claimed and stop timer
     C->>U: Ask for approval
-    Note over U,C: User may take minutes or longer
+    Note over U,C: No auto-handoff. Answer while the host request remains valid
     U-->>C: Approve
     C->>W: respond
     W->>D: Allow this action
     C->>W: Continue wait
 ```
 
-**Caller disconnected (unclaimed, auto-handoff after 60 seconds)**:
+</details>
+
+<details>
+<summary>Expand to view: caller disconnects before claiming (auto-handoff enabled, moves to UI after 60s)</summary>
 
 ```mermaid
 sequenceDiagram
@@ -249,7 +273,7 @@ sequenceDiagram
 
     C->>W: dispatch
     W->>D: Start execution
-    Note over C: Client exits or disconnects
+    Note over C: Disconnects or exits before claiming
     Note over D: Task keeps running
     D->>W: Raise approval request
     Note over W: 60 seconds pass with no wait claim
@@ -258,6 +282,8 @@ sequenceDiagram
     U-->>D: User handles request
     Note over D: Continue execution
 ```
+
+</details>
 
 ## Runtime control and session discovery
 
@@ -288,7 +314,7 @@ sequenceDiagram
 
 ## Resolve pending interactions
 
-`pending` lists only blocking interactions. `pendingDetails` also includes non-blocking `continued` questions. These do not trigger `input-required`. A running task stays `running`, and a completed turn returns `completed` with its `reply`. You can resume an idle session and optionally answer a still-active question with `respond` after reading the result.
+`pending` lists only blocking interactions (string `"approval"`, `"question"`, or `"other"` for root, `{agentId, event}` for subagents). `pendingDetails` also includes non-blocking `continued` questions: these do not trigger `input-required`, a running task stays `running`, and a completed turn returns `completed` with its `reply`. You can resume an idle session and optionally answer a still-active question with `respond` after reading the result.
 
 Use `rootSessionId` as the `sessionId` for `respond`. Identify children by `isSubagent`, `agentId` and the item's `sessionId`. Supply exactly one locator and one action.
 
@@ -301,6 +327,57 @@ Use `rootSessionId` as the `sessionId` for `respond`. Identify children by `isSu
 For tool approvals verify `toolName` and `toolArgumentsPreview`. The asynchronous preview may be absent or truncated. Never approve based on `reason` alone. The `decision` values `allow-once`, `reject` and `cancel` map to `settled` values `allowed-once`, `rejected` and `cancelled` respectively.
 
 For one question send `selected` (an array of unique exact labels) and/or `custom` (text). Multiple labels require `multiSelect`. An `answers` array must cover each `id` in `questions` exactly once. A single plan or permission question accepts boolean `approve`. Declined plans can include `feedback`. Permission questions require one exact option without custom text. Use `cancel: true` for a blocking question.
+
+### `pendingDetails[]` and `questions[]` schemas
+
+| Field | Description |
+| --- | --- |
+| `source` | `"whaleport"` \| `"desktop"` \| `"continued"`. |
+| `kind` | `"approval"` \| `"question"` \| `"plan-review"`, or `"other"` for some `desktop` UI events. |
+| `sessionId` | Session ID that raised the interaction. |
+| `rootSessionId` | Top-level session ID accepted by `respond`. |
+| `agentId` | Agent ID of the requester. |
+| `isSubagent` | Whether the interaction came from a subagent. |
+| `interactionId` | WhalePort interaction ID; `null` for `desktop` and `continued` sources. |
+| `callId` | Host call ID used to locate `continued` background questions. |
+| `createdAt` | Optional creation timestamp (ms) for WhalePort-held items. |
+| `answerableRemotely` | Boolean indicating whether `respond` can answer this item. |
+| `toolName` | Optional tool name for approvals. |
+| `toolArgumentsPreview` | Optional async tool argument preview (truncated if long, may be absent). |
+| `reason` / `displayReason` | Optional approval reasons supplied by the host. |
+| `questions` | Optional array of question items (see table below). |
+| `timed` | Optional flag for timed questions. |
+| `note` | Optional note, such as why an item must be handled in DSH. |
+
+`questions[]` fields:
+
+| Field | Description |
+| --- | --- |
+| `id` | Unique question ID matched by `answers[].id`. |
+| `header` / `question` / `detail` | Heading, prompt text, and optional detail. |
+| `options` | Available options; `selected` entries must match each option's exact `label`. |
+| `multiSelect` | Boolean; multiple selections are allowed only when `true`. |
+| `intent` | Optional; `intent.kind` distinguishes regular questions, `"plan-review"`, and `"approval"`. Only a single `plan-review` or `approval` accepts `approve`; `feedback` applies only when declining a plan, never to permission questions. |
+
+**Sample `pendingDetails` items**
+
+WhalePort-held tool approval:
+
+```json
+{"source":"whaleport","kind":"approval","sessionId":"session-example","rootSessionId":"session-example","agentId":"session-example","isSubagent":false,"interactionId":"interaction-example","callId":"call-1","createdAt":1798017741000,"answerableRemotely":true,"toolName":"bash","toolArgumentsPreview":"{\"command\":\"npm test\"}","reason":"Run tests"}
+```
+
+Approval handed off to this DSH instance UI:
+
+```json
+{"source":"desktop","kind":"approval","sessionId":"session-example","rootSessionId":"session-example","agentId":"session-example","isSubagent":false,"interactionId":null,"answerableRemotely":false,"note":"Inspect and respond in the DSH interface for this instance."}
+```
+
+Live `continued` background question:
+
+```json
+{"source":"continued","kind":"question","sessionId":"session-example","rootSessionId":"session-example","agentId":"session-example","isSubagent":false,"interactionId":null,"callId":"call-2","timed":true,"answerableRemotely":true,"questions":[{"id":"scope","header":"Scope","question":"Which directory should be checked?","options":[{"label":"src"}],"multiSelect":false}]}
+```
 
 ```json
 {"sessionId":"session-example","interactionId":"interaction-example","answers":[{"id":"a","selected":["A"]},{"id":"b","custom":"UTF-8"}]}
@@ -431,6 +508,16 @@ The two 429 examples are a temporary rate limit (`providerRetryAfterMs` present,
 | `job` | `kind`, `status`, optional `summary` |
 | `retry` | `retry`, optional `errorCode`, optional `summary` |
 | `turn-end` | `reason`, optional `summary` |
+
+Common fields on every `steps[]` item:
+
+| Field | Description |
+| --- | --- |
+| `seq` | Host event sequence number for this step. |
+| `time` | Host event timestamp (ms) for this step. |
+| `type` | Mapped step type listed above. |
+
+Cursor and window semantics: `cursor` is the latest host event cursor read, while `seq` identifies one visible step; `seq` values need not be contiguous between visible steps, and `cursor` may advance even when `steps` is empty. Track cursors separately for the root session and each subagent. `truncated` indicates clipping, a cut beyond `limit`, or a window that could not reach back to `sinceCursor` (gap-free event consumption is not promised).
 
 ## Common status codes and troubleshooting
 

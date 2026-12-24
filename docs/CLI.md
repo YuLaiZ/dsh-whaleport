@@ -1,19 +1,27 @@
-# WhalePort 命令行
+# WhalePort 命令行（CLI）
 
-[返回首页](../README.md) · [English](CLI.en.md)
+[返回首页](../README.md) · **CLI** · [HTTP API](HTTP-API.md) · [MCP](MCP.md) · [开发指南](DEVELOPMENT.md) · [English](CLI.en.md)
 
-用一行命令就能把活派给本机的大肥鱼，查进度、拿结果、续聊都能直接在终端搞定。
+在终端里用一行命令就能给本机的大肥鱼派活，查进度、处理审批、拿结果、继续原会话也都能直接搞定。
 
-## 快速安装与验证
+## 快速接入
 
 1. 打开 DSH 设置 →「大肥鱼码头」，确认「服务」显示「运行中」。
-2. 在「接入方式」的「命令行 (CLI)」中，点击「安装」并确认（如需教 AI 助手使用命令，可一起安装「CLI Skill」）。
-3. 在终端运行以下命令验证：
+2. 在「接入方式」中切换到「命令行 (CLI)」。
+3. 点击「安装」并确认，将 `whaleport` 命令安装到本机。
+
+如果希望 AI 助手掌握任务派发、权限评估、审批处理和长任务跟进规则，可以同时安装 [CLI Skill](../skills/whaleport-cli/SKILL.md)。
+
+### 验证连接
+
+打开终端，运行：
 
 ```sh
 whaleport --version
 whaleport workspaces
 ```
+
+第一条命令显示当前 WhalePort 版本，第二条命令返回 DSH 已登记的工作区列表，表示已成功连接。
 
 - **找不到 `whaleport` 时**，Windows 用户请先新开一个终端窗口。如果仍找不到命令，请检查用户 `PATH` 中是否有 `%USERPROFILE%\.local\bin`。macOS 用户请将 `~/.local/bin` 加入 `PATH`。两个平台都可以直接用设置页显示的完整路径运行命令。
 - **其他安装方式**：展开折叠区即可选择「手动安装」（复制安装命令自己执行）或「AI 代装」（发给助手帮你安装并测试连接）。完成后点击「刷新」即可更新状态。
@@ -22,7 +30,7 @@ whaleport workspaces
 
 在 `~/.dsh/whaleport/` 下，Desktop 使用 `connection.json`（默认端口 `17431`），Web 使用 `connection.web.json`（`17432`），其他实例使用 `connection.<profile>.json`（首次启动分配空闲端口）。
 
-设置页生成的 MCP stdio 配置绑定当前实例。未指定 `--profile` 时，CLI 和 MCP stdio 自动连接唯一运行的实例。多个实例同时运行时，命令会报错并列出名称，请用 `--profile <name>` 指定目标。指定后即使目标停服也不会切换到其他实例。
+未指定 `--profile` 时，CLI 自动连接唯一运行的实例。多个实例同时运行时，命令会报错并列出名称，请用 `--profile <name>` 指定目标。指定后即使目标停服也不会切换到其他实例。
 
 选项可放在子命令前后。续用会话时沿用相同实例。
 
@@ -71,9 +79,10 @@ whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|
 whaleport stop SESSION
 whaleport status SESSION
 whaleport progress SESSION [--limit N] [--agent CHILD_ID] [--since-cursor N]
-whaleport result SESSION
 whaleport wait SESSION [--timeout-ms MS | --until-done]
+whaleport result SESSION
 whaleport respond SESSION (--interaction-id ID | --call-id ID) ACTION
+whaleport respond [SESSION] --stdin
 whaleport install cli|whaleport-cli|whaleport-mcp|whaleport-http
 whaleport mcp [--profile NAME]
 ```
@@ -173,7 +182,7 @@ whaleport mcp [--profile NAME]
 | `--interaction-mode` | 至少一项 | `whaleport` \| `desktop` | 不修改 | 仅存于内存。切到 `desktop` 会把该会话下 WhalePort 持有的全部挂起项一次性转交当前实例的 DSH 界面（不受 `autoHandoff` 限制），回执含 `handedOffCount`；切回 `whaleport` 只接管后续新交互。 |
 | `--auto-handoff` / `--no-auto-handoff` | 至少一项 | 布尔开关（互斥） | 保留旧值 | 仅存于内存，插件重载后重置。 |
 | `--model PROVIDER/MODEL` | 至少一项 | 非空字符串 | 不修改 | 须为 `models` 返回的完整 `provider/model`；仅传 `--model` 时回落至该模型默认强度。 |
-| `--effort LEVEL` | 至少一项 | 非空字符串 | 默认强度 | 须为目标或当前模型支持的强度；可单独传入以沿用会话当前模型（会话尚无模型记录时报错）。 |
+| `--effort LEVEL` | 至少一项 | 非空字符串 | 不修改；指定新模型时使用该模型默认强度 | 须为目标或当前模型支持的强度；可单独传入以沿用会话当前模型（会话尚无模型记录时报错）。 |
 
 执行顺序：先校验预设与模型路由（任一失败立即短路，不改权限、不改交互模式、不改自动转交、不转交挂起项）→ 应用权限（失败则立即终止）→ 写入根会话的 `model/selection`（不改全局默认模型）→ 更新交互模式与自动转交 → 若切到 `desktop` 则一次性转交挂起项。回执 `selection` 表示会话已记录的选择：运行中或等待审批时下一 step 生效，空闲时下次 `resume` 生效，不会打断正在进行的请求，也不改变同一 step 内正在重试的旧请求（重试期要立即换模型仍需先 `stop` 再 `resume`）。
 
@@ -185,7 +194,7 @@ whaleport mcp [--profile NAME]
 
 取消当前活跃的根回合，保留排队消息。宿主接收取消时返回 `accepted: true`；根回合已空闲或已卸载时返回 `accepted: false` 与 `alreadyIdle: true`（即使子代理或 Workflow 仍在运行，`stop` 也不会取消它们）。两者都附带最新聚合快照，请结合 `status` 与 `activeChildren` 判断是否真正停下。由于排队消息被保留，取消后可能已开始新回合，回执丢失时不要盲目重发 `stop`。
 
-### 监控与结果：`status` / `progress` / `result` / `wait`
+### 监控与结果：`status` / `progress` / `wait` / `result`
 
 #### `status`
 
@@ -208,12 +217,6 @@ whaleport mcp [--profile NAME]
 
 步骤类型包括：`turn-start`、`assistant`（`text`）、`tool-call`（`tool`、`summary`）、`tool-result`（`tool`，对应调用落在窗口外时改为 `callId`；`isError`、`summary`）、`job`（`kind`、`status`、`summary`）、`retry`（`retry`、可选 `errorCode` 与 `summary`）和 `turn-end`（`reason`、可选 `summary`）。
 
-#### `result`
-
-| 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
-| --- | --- | --- | --- | --- |
-| `SESSION` | 是 | 位置参数（顶层会话 ID） | — | 只读，与 `status` 相同，有最终答复时包含 `reply`。 |
-
 #### `wait`
 
 | 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
@@ -222,21 +225,26 @@ whaleport mcp [--profile NAME]
 | `--timeout-ms MS` | 否 | 整数 `1`–`86400000` | `30000` | 总等待预算（最长 24 小时）；与 `--until-done` 互斥。CLI 每次最多等待 240 秒，单段超时且仍有剩余预算时自动续等。 |
 | `--until-done` | 否 | 布尔开关 | `false` | 不限时长，一直等到会话收工、需要交互或出现需关注的错误；与 `--timeout-ms` 互斥。 |
 
-CLI 长等待分片流程：
+<details>
+<summary>查看 CLI 长等待与超时分片流程</summary>
 
 ```mermaid
 flowchart TD
-    A["启动 CLI 长等待"] --> B["发起最长 240 秒的 HTTP wait"]
-    B --> C{"返回状态"}
-    C -->|"timeout"| D{"是否达到总时长或 --until-done"}
-    D -->|"未达到"| B
-    D -->|"已达到"| E["返回 timeout"]
-    C -->|"input-required"| F["立即返回审批或提问"]
-    C -->|"runtimeErrors 非空"| G["立即返回完整错误信息"]
-    C -->|"completed"| H["返回执行结果"]
-    C -->|"failed / unknown"| I["返回失败或未知状态"]
-    C -->|"连接错误"| J["报告连接异常"]
+    A["开始等待"] --> B["发起单次 wait<br/>最长 240 秒"]
+    B --> C{"仅发生分片超时？"}
+    C -->|"否"| D["返回结果、交互或错误"]
+    C -->|"是"| E{"开启 --until-done<br/>或仍有剩余时间？"}
+    E -->|"是"| B
+    E -->|"否"| F["返回 timeout"]
 ```
+
+</details>
+
+#### `result`
+
+| 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `SESSION` | 是 | 位置参数（顶层会话 ID） | — | 只读，与 `status` 相同，有最终答复时包含 `reply`。 |
 
 ### 待决交互：`respond`
 
@@ -244,7 +252,7 @@ flowchart TD
 
 | 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `SESSION` | 是 | 位置参数（顶层 `rootSessionId`） | — | 与 `--stdin` JSON 中的 `sessionId` 不得冲突。 |
+| `SESSION` | 条件必填 | 位置参数（顶层 `rootSessionId`） | — | 使用 `--stdin` 且 JSON 中已提供 `sessionId` 时可省略；两处同时提供时必须一致。 |
 | `--interaction-id ID` | 二选一 | 非空字符串 | — | 仅用于 `source: "whaleport"` 的请求；与 `--call-id` 互斥。 |
 | `--call-id ID` | 二选一 | 非空字符串 | — | 仅用于 `source: "continued"` 的后台提问；不支持 `--decision`、`--cancel`、`--handoff-to-desktop`。 |
 | `--decision` | 动作单选 | `allow-once` \| `reject` \| `cancel` | — | 用于工具审批。 |

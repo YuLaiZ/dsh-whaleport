@@ -1,19 +1,27 @@
 # WhalePort CLI
 
-[Home](../README.en.md) · [简体中文](CLI.md)
+[Home](../README.en.md) · **CLI** · [HTTP API](HTTP-API.en.md) · [MCP](MCP.en.md) · [Development](DEVELOPMENT.en.md) · [简体中文](CLI.md)
 
-Send tasks straight to your local DSH from the terminal—dispatch work, track progress, read results, and send follow-ups with simple commands.
+Run one command from your terminal to delegate tasks to your local DSH, check progress, handle approvals, collect results, and continue sessions.
 
-## Quick install and verification
+## Quick setup
 
 1. Open DSH Settings → **WhalePort** and make sure **Service** shows **Running**.
-2. Under **Command line (CLI)**, click **Install** and confirm (you can also install **CLI Skill** so AI assistants know how to use it).
-3. Verify in your terminal:
+2. Switch to **Command line (CLI)** under **Connection methods**.
+3. Click **Install** and confirm to install the `whaleport` command on this machine.
+
+If you want AI assistants to follow the dispatch, permission, approval, and long-task rules, install the [CLI Skill](../skills/whaleport-cli/SKILL.md) as well.
+
+### Verify the connection
+
+Open a terminal and run:
 
 ```sh
 whaleport --version
 whaleport workspaces
 ```
+
+The first command prints the WhalePort version, and the second returns your registered DSH workspaces when connected.
 
 - **If `whaleport` is not found**, open a new terminal on Windows. If the command still fails, check that your user `PATH` includes `%USERPROFILE%\.local\bin`. On macOS, add `~/.local/bin` to `PATH`. On either platform, you can use the full path shown in Settings.
 - **Other installation methods**: Expand the collapsible section for **Manual install** (copy the command and run it yourself) or **AI install** (paste instructions to your assistant to install and verify). Click **Refresh** afterwards to update status.
@@ -22,7 +30,7 @@ whaleport workspaces
 
 Under `~/.dsh/whaleport/`, Desktop uses `connection.json` (default port `17431`), Web uses `connection.web.json` (`17432`), and other profiles use `connection.<profile>.json` (a free port on first start).
 
-Settings pins MCP stdio to the current instance. Without `--profile`, the CLI and MCP stdio automatically select the only running instance. With multiple instances they list the names and require `--profile <name>`. An explicit selection never falls back to another instance.
+Without `--profile`, the CLI automatically selects the only running instance. With multiple instances it lists the names and requires `--profile <name>`. An explicit selection never falls back to another instance.
 
 Place the option before or after the command. Keep the same profile for follow-ups.
 
@@ -71,9 +79,10 @@ whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|
 whaleport stop SESSION
 whaleport status SESSION
 whaleport progress SESSION [--limit N] [--agent CHILD_ID] [--since-cursor N]
-whaleport result SESSION
 whaleport wait SESSION [--timeout-ms MS | --until-done]
+whaleport result SESSION
 whaleport respond SESSION (--interaction-id ID | --call-id ID) ACTION
+whaleport respond [SESSION] --stdin
 whaleport install cli|whaleport-cli|whaleport-mcp|whaleport-http
 whaleport mcp [--profile NAME]
 ```
@@ -173,7 +182,7 @@ Changes the permission, interaction routing, auto-handoff, model, or reasoning e
 | `--interaction-mode` | At least one | `whaleport` \| `desktop` | Unchanged | Memory only. Switching to `desktop` hands every WhalePort-held pending item of that session to the DSH interface for this instance once, regardless of `autoHandoff`, and returns `handedOffCount`. Switching back only takes over new interactions. |
 | `--auto-handoff` / `--no-auto-handoff` | At least one | Boolean flags (mutually exclusive) | Keep old value | Memory only; resets on plugin reload. |
 | `--model PROVIDER/MODEL` | At least one | Non-empty string | Unchanged | Full `provider/model` from `models`; `--model` alone falls back to that model's default effort. |
-| `--effort LEVEL` | At least one | Non-empty string | Default effort | Must be supported by the target or current model; `--effort` alone keeps the session's current model (errors when none is recorded). |
+| `--effort LEVEL` | At least one | Non-empty string | Unchanged; model default when changing model | Must be supported by the target or current model; `--effort` alone keeps the session's current model (errors when none is recorded). |
 
 Execution order: validate the preset and model route first (any failure short-circuits without touching permission, interaction mode, auto-handoff, or pending items) → apply permission (failure stops at once) → write root session `model/selection` (never the global default) → update interaction mode and auto-handoff → if switching to `desktop`, hand off pending items once. The receipt's `selection` is the choice recorded for the session: it applies to the next step while running or waiting for input, and to the next `resume` when idle, without interrupting the running request or a same-step retry (to switch models during a retry, still `stop` then `resume`).
 
@@ -185,7 +194,7 @@ Execution order: validate the preset and model route first (any failure short-ci
 
 Cancels the active root turn and keeps queued messages. Returns `accepted: true` when the host took the cancel, or `accepted: false` with `alreadyIdle: true` when the root turn was idle or unloaded (even if subagents or workflows still run, `stop` does not cancel them). Both include the latest aggregated snapshot; check `status` and `activeChildren` before reporting everything stopped. Because queued messages are kept, a new turn may already have started after a cancel, so never resend `stop` blindly after a lost receipt.
 
-### Monitoring and results: `status` / `progress` / `result` / `wait`
+### Monitoring and results: `status` / `progress` / `wait` / `result`
 
 #### `status`
 
@@ -208,12 +217,6 @@ Returns `sessionId`, `agentId`, `cursor`, `lastActivityAt` (omitted when empty),
 
 Step types: `turn-start`, `assistant` (`text`), `tool-call` (`tool`, `summary`), `tool-result` (`tool`, or `callId` when its call lies outside the window; `isError`, `summary`), `job` (`kind`, `status`, `summary`), `retry` (`retry`, optional `errorCode` and `summary`), and `turn-end` (`reason`, optional `summary`).
 
-#### `result`
-
-| Option | Required | Type / values | Default | Notes & constraints |
-| --- | --- | --- | --- | --- |
-| `SESSION` | Yes | Positional (top-level session ID) | — | Read-only; same as `status`, including `reply` when available. |
-
 #### `wait`
 
 | Option | Required | Type / values | Default | Notes & constraints |
@@ -222,21 +225,26 @@ Step types: `turn-start`, `assistant` (`text`), `tool-call` (`tool`, `summary`),
 | `--timeout-ms MS` | No | Integer `1`–`86,400,000` | `30,000` | Total wait budget (up to 24 hours); mutually exclusive with `--until-done`. The CLI waits up to 240 seconds per slice and continues automatically. |
 | `--until-done` | No | Boolean flag | `false` | Waits without time limit until the session settles, needs input, or reports a runtime error; mutually exclusive with `--timeout-ms`. |
 
-CLI long-wait slicing flow:
+<details>
+<summary>View CLI long-wait and timeout slicing flow</summary>
 
 ```mermaid
 flowchart TD
-    A["Start CLI long wait"] --> B["Send HTTP wait (up to 240s slice)"]
-    B --> C{"Returned status"}
-    C -->|"timeout"| D{"Budget reached or --until-done"}
-    D -->|"Not reached"| B
-    D -->|"Reached"| E["Return timeout"]
-    C -->|"input-required"| F["Return approval or question at once"]
-    C -->|"runtimeErrors non-empty"| G["Return full error details at once"]
-    C -->|"completed"| H["Return final result"]
-    C -->|"failed / unknown"| I["Return failed or unknown state"]
-    C -->|"Connection error"| J["Report connection error"]
+    A["Start waiting"] --> B["Send single wait<br/>(up to 240s slice)"]
+    B --> C{"Slice timeout only?"}
+    C -->|"No"| D["Return result, input, or error"]
+    C -->|"Yes"| E{"--until-done set<br/>or budget left?"}
+    E -->|"Yes"| B
+    E -->|"No"| F["Return timeout"]
 ```
+
+</details>
+
+#### `result`
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `SESSION` | Yes | Positional (top-level session ID) | — | Read-only; same as `status`, including `reply` when available. |
 
 ### Interactions: `respond`
 
@@ -244,7 +252,7 @@ On `input-required`, inspect `pendingDetails` and use the root session ID. For `
 
 | Option | Required | Type / values | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
-| `SESSION` | Yes | Positional (`rootSessionId`) | — | Must not conflict with `sessionId` inside `--stdin` JSON. |
+| `SESSION` | Conditional | Positional (`rootSessionId`) | — | Optional with `--stdin` when the JSON provides `sessionId`; if both are supplied, they must match. |
 | `--interaction-id ID` | One of two | Non-empty string | — | For `source: "whaleport"`; mutually exclusive with `--call-id`. |
 | `--call-id ID` | One of two | Non-empty string | — | Only for `source: "continued"` background questions; cannot combine with `--decision`, `--cancel`, or `--handoff-to-desktop`. |
 | `--decision` | One action | `allow-once` \| `reject` \| `cancel` | — | Tool approval decision. |
