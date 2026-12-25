@@ -4,6 +4,20 @@
 
 本文件记录 `@yulaiz/dsh-whaleport`（大肥鱼码头）各版本的用户可见变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.1] - 2026-12-25
+
+### 简体中文
+
+- **`stop` 支持默认级联停止子代理与定向单停（新增 `agentId` / `--agent`）**：默认执行 `stop` 时除取消活跃根回合（保留排队消息）外，还会递归中断所有活跃后代子代理（含多层嵌套与挂起交互），并返回可选 `stoppedChildren`；槽位有占用时对 `external` 子代理做 best-effort 中断且不误报 `alreadyIdle`。级联停止会通过前置 `agent/pre-step` 抑制被中断子代理的 `subagent-settled` 通知自动反唤醒其直接父会话（遇真实用户消息、主动 `resume`、`interrupt` 抛错剔除、会话释放或超时自动解除）。传入 `agentId` / `--agent CHILD_ID` 时仅中断该指定子代理，不动主会话与兄弟子代理，也不抑制其结算通知。
+- **`resume` 支持运行态实时纠偏（新增 `mode: "steer"` / `--steer`）**：默认行为不变（`mode: "queue"` 仍要求会话空闲）。显式传入 `--steer` / `mode: "steer"` 时，允许在会话 `running`（包括仅兄弟子代理仍在运行）时向主会话插队注入纠偏指令，回执附带 `mode: "steer"`，仅拦截 `input-required` 与根会话自身重试（子代理重试不阻断主会话纠偏）。配合 `progress` 与 `stop --agent`，可完成「发现跑偏子代理 → 单停该子代理 → 主会话实时纠偏」的闭环而不浪费其他正常子代理进度。
+- **三套 Skill 与双语手册补充工作区对齐规则**：明确派发 `dispatch` 时 `cwd` 必须与调用方 Agent 当前所在工作区路径匹配（除非用户明确指定其他项目），禁止为跨仓阅读或规避审批而擅自上浮到公共父目录工作区；当前目录未注册时先告知用户添加或确认。同时同步更新双语手册顶部速查表/总览表、参数表、回执字段表、开发架构说明与三套 Skill 的故障排查指南。
+
+### English
+
+- **`stop` now cascades to active subagents by default and supports targeted interrupts (`agentId` / `--agent`)**: Running `stop` without `agentId` cancels the active root turn (keeping queued messages) and recursively interrupts active descendant subagents (nested and waiting-input children included), returning optional `stoppedChildren`; occupied `external` subagents receive a best-effort interrupt without falsely reporting `alreadyIdle`. Cascade `stop` also suppresses `subagent-settled` re-wakes on each interrupted child's direct parent through a prepended `agent/pre-step` listener (automatically cleared on user messages, explicit `resume`, failed `interrupt`, session disposal, or TTL expiry). Passing `agentId` / `--agent CHILD_ID` interrupts only that subagent without touching the root turn or sibling subagents, and leaves its settlement notice unsuppressed.
+- **`resume` supports live steering (`mode: "steer"` / `--steer`)**: Default behavior is unchanged (`mode: "queue"` still requires an idle session). Passing `--steer` / `mode: "steer"` lets you inject a correction into a `running` session (including while sibling subagents continue), returning `mode: "steer"` in the receipt. Only `input-required` and root-session retries are blocked (subagent retries do not block steering). Combined with `progress` and `stop --agent`, callers can stop one drifting subagent and redirect the root session without wasting healthy sibling work.
+- **Workspace alignment rule across all three Skills and bilingual guides**: `dispatch` must set `cwd` to the registered workspace matching the caller agent's current project directory (unless the user explicitly names another project) and never silently move up to a shared parent workspace to read sibling repositories or avoid cross-directory approvals; if unregistered, ask the user to add or confirm a workspace first. Bilingual command/overview tables, parameter tables, receipt schemas, development notes, and Skill troubleshooting guides are all updated in sync.
+
 ## [0.2.0] - 2026-12-24
 
 ### 简体中文
