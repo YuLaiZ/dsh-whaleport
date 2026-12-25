@@ -52,7 +52,7 @@ flowchart TB
   - 通过目标会话的 `agent.model.select/current` 设置并核对模型，避免调用会写入手动新建默认值的 `sessionController.selectModel`。
   - 派发时先设置会话权限与标题，再于 `prompt` 前登记交互模式与 `autoHandoff`，失败恢复原状态。模式与开关只保存在内存中。
   - `errorTracker` 监听 `llm/retry`、`turn/end`、`turn/start` 和 `session/disposed`，白名单透传宿主 `LlmFailure` 的 6 个字段至 `error` 与 `runtimeErrors`；`wait` 按本次快照精确标记已通知项，避免重复提醒或误标。
-  - `sessions` 基于 `sessionController.list` 轻量列出顶层未归档会话，不激活冷会话；`stop` 仅取消活跃根回合（保留排队消息），区分 `accepted` 与 `alreadyIdle`。
+  - `sessions` 基于 `sessionController.list` 轻量列出顶层未归档会话，不激活冷会话；`stop` 默认取消活跃根回合（保留排队消息）并级联中断活跃后代子代理（传 `agentId` 时仅中断该子代理，不停止 Workflow），区分 `accepted`、`alreadyIdle` 与可选 `stoppedChildren`；级联 `stop` 通过 `settlementSuppressor`（前置 `agent/pre-step` 与 `session/disposed` 监听）按直接父会话抑制被中断子代理的 `subagent-settled` 通知自动反唤醒（含多层嵌套，遇到用户消息、主动 `resume`、`interrupt` 抛错剔除或超时到期自动解除）；`resume` 支持 `mode: steer` 向运行中会话插队纠偏（仅拦截 `input-required` 与根会话自身重试）。
   - `progress` 只读读取有限事件窗口并按单条 300 字符 / 总量 16 KB 硬裁剪，查根时附带 `activeSubagents`（不含无本地日志的 `external` 代理），支持 `agentId` 钻取和有限窗口 `sinceCursor`。
   - `configure` 与 `send()` 共用会话级 `submitting` 互斥锁，前置校验权限预设与 `verify()` 模型路由（失败立即短路），写入根会话 `model/selection`（不改全局默认），切 `desktop` 时一次性转交挂起项并返回 `handedOffCount`。
 - `src/core.js` 创建 `src/gate.js` 的 `interactionGate(ctx)`，前置监听 `approval/request` 和 `user-questions/request`。按根会话路由，接管时登记待决项、异步读取参数预览、启动 60 秒 `autoHandoff` 独立计时并唤醒 `wait`。`claim()` 仅在外部 `wait` 返回 `input-required` 时标记领取并停止计时，`status`、`result`、`sessions`、`progress` 保持只读。`status` 合并这些项、后台提问投影和宿主界面事件。`respond` 按 `interactionId` 在门控层结算或调用 `next()` 转交当前实例的 DSH 界面，按 `callId` 则由核心调用 `userQuestions.answer`。两条问答路径共用 `answerOf`。卸载时取消挂起项、唤醒等待者并移除监听。

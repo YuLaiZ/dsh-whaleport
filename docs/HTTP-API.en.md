@@ -87,9 +87,9 @@ Brackets mark optional fields. Strings must be nonblank. `timeoutMs` and `limit`
 | `permissions` | `[sessionId]` | Preset catalog and optional session permissions |
 | `sessions` | `[cwd], [query], [limit]` | Light summaries of top-level sessions by recent activity, without activating cold ones |
 | `dispatch` | `cwd, model, prompt, [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | Create a new top-level session and return a receipt |
-| `resume` | `sessionId, prompt, [model], [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | Append a message to an idle, unarchived top-level session and return a receipt |
+| `resume` | `sessionId, prompt, [model], [effort], [permission], [title], [client], [interactionMode], [autoHandoff], [mode]` | Append a message to an idle top-level session, or steer a running session with `mode: steer` |
 | `configure` | `sessionId`, at least one of `permission` / `interactionMode` / `autoHandoff` / `model` / `effort` | Applied values (including the recorded `selection`) and the latest snapshot |
-| `stop` | `sessionId` | Cancel receipt (`accepted` or `alreadyIdle`) and the latest snapshot |
+| `stop` | `sessionId, [agentId]` | Cancel receipt (`accepted` / `alreadyIdle` / optional `stoppedChildren`) and the latest snapshot |
 | `status` | `sessionId` | Latest session snapshot |
 | `progress` | `sessionId, [limit], [agentId], [sinceCursor]` | Latest step summaries, cursor, and (root only) active subagent summaries, read-only; `limit` is `1`–`50`, default `10` |
 | `wait` | `sessionId, [timeoutMs]` | Snapshot after waiting, a runtime error that needs attention, or a timeout object; budget `1`–`1,800,000` ms, default `30,000` |
@@ -136,7 +136,7 @@ All request bodies reject extra fields (`additionalProperties: false`); string f
 
 | Field | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
-| `cwd` | Yes | Non-empty string | — | Absolute path matching exactly one registered workspace root. |
+| `cwd` | Yes | Non-empty string | — | Absolute path matching exactly one registered workspace root. Match the caller's current workspace rather than falling back to a shared parent workspace. |
 | `model` | Yes | Non-empty string | — | Exact `provider/model` route from `models`. |
 | `prompt` | Yes | Non-empty string | — | Full task text including line breaks and constraints. |
 | `effort` | No | Non-empty string | Model default | Effort ID supported by `model`. |
@@ -159,6 +159,7 @@ All request bodies reject extra fields (`additionalProperties: false`); string f
 | `client` | Conditional | Non-empty string | — | Required when the Client prefix is enabled and `title` is supplied. |
 | `interactionMode` | No | `"whaleport"` \| `"desktop"` | Keep in-memory route | Lost after plugin reload. |
 | `autoHandoff` | No | Boolean | Keep old value | Explicit value overrides the previous setting. |
+| `mode` | No | `"queue"` \| `"steer"` | `"queue"` | `steer` allows injecting a correction into a `running` session (including while sibling subagents run). `input-required` and root-session retrying states are still rejected (subagent retries do not block steering). |
 
 #### Runtime control: `configure` / `stop`
 
@@ -178,6 +179,7 @@ All request bodies reject extra fields (`additionalProperties: false`); string f
 | Field | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
 | `sessionId` | Yes | Non-empty string | — | Target top-level session ID; subagent and side sessions are rejected. |
+| `agentId` | No | Non-empty string | Omitted (whole tree) | Interrupts only that subagent in this session tree without stopping the root turn or sibling subagents; HTTP 400 if outside the tree or unreadable. For `external` subagents this is best-effort based on tree-level `occupiedSlots > 0`. |
 
 #### Monitoring and results: `status` / `progress` / `wait` / `result`
 
@@ -288,7 +290,7 @@ sequenceDiagram
 ## Runtime control and session discovery
 
 - `configure` takes `sessionId` plus at least one of `permission`, `interactionMode`, `autoHandoff`, `model`, `effort` (none of them returns HTTP 400). Order: validate the session, preset, and model route (`model` must be in the catalog and `effort` supported by the target or current model; any failure short-circuits without touching the permission, interaction mode, auto-handoff, or pending items) → apply and verify the permission (a failure stops at once) → record the model choice (`agent.model.select`, written to the root session's `model/selection`, never the global default) → update `interactionMode` and `autoHandoff` → if switching to `desktop`, hand every WhalePort-held pending item of that session over once, regardless of `autoHandoff`. It returns `sessionId`, the applied `permission` / `interactionMode` / `autoHandoff`, the recorded `selection` (present whenever the session has a current model; it is the recorded choice, applied to the next step while running or waiting for input and to the next `resume` when idle, without interrupting the running request or a same-step retry — to switch models during a retry, still `stop` then `resume`), `handedOffCount`, and the latest snapshot. Switching back to `whaleport` only takes over new interactions; a request already shown in the interface stays there. Changing the permission never approves an already pending request, so re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). `permission` persists with the DSH session, applies to the target root session only, never changes the global default, and is not guaranteed to propagate to existing subagents; `interactionMode` and `autoHandoff` live only in WhalePort memory.
-- `stop` takes `sessionId` and cancels the active root turn while keeping queued messages. It returns `accepted: true` when the host took the cancel, or `accepted: false` with `alreadyIdle: true` when the root turn was idle or unloaded (subagents or workflows still running are not cancelled either way). Both include the latest aggregated snapshot and never return `stopped: true`, so check `status` and `activeChildren`. A missing session returns HTTP 400; subagent and side sessions are rejected. Because queued messages are kept, a new turn may already have started after a cancel, so never resend `stop` blindly after a lost response.
+- `stop` takes `sessionId` and optional `agentId`; by default it cancels the active root turn (keeping queued messages) and sends a user interrupt to active descendant subagents (nested included). Pass `agentId` to interrupt only that subagent without touching the root turn or sibling subagents. It does not stop workflows or subagents still starting. It returns `accepted: true` when the root cancel or at least one subagent interrupt was admitted (with optional `stoppedChildren` listing interrupted subagent IDs), or `accepted: false` with `alreadyIdle: true` when both the root turn and active subagents were idle or unloaded. Because cancellation and interrupts converge asynchronously, both include the latest aggregated snapshot and never return `stopped: true`, so check `status`, `activeChildren`, and `occupiedSlots`. A missing session returns HTTP 400; subagent and side sessions are rejected. Because queued messages are kept, a new turn may already have started after a cancel, so never resend `stop` blindly after a lost response.
 - `sessions` takes optional `cwd`, `query`, and `limit` and returns `{"sessions":[...]}` sorted by recent activity. It lists only top-level, unarchived sessions and never mounts agents or reads full events. Each item has `sessionId`, `title`, `cwd`, `running` (the host's root boolean, not the aggregated `status`), `updatedAt`, plus `interactionMode` / `autoHandoff` while held in memory and `permission` when the session is mounted. Use it to locate an original session after a lost receipt, context compaction, or when several tasks run; read details and errors with `status`.
 - `progress` takes `sessionId` plus optional `limit` (`1`–`50`, default `10`), `agentId`, and `sinceCursor` (a non-negative integer), and returns the latest persisted step summaries read-only: it never claims interactions, cancels the 60-second handoff timer, or activates cold sessions. `agentId` is a subagent ID of that root's tree (take it from `activeSubagents`) and drills into that one subagent; IDs outside the tree, `external` agents without a local log, and subagents with an unreadable catalog return HTTP 400. `sinceCursor` returns only the steps after that cursor, within the recent window only. It returns `sessionId`, `agentId`, `cursor`, `lastActivityAt` (omitted when the window is empty), `steps`, and `truncated`; only a root query adds `activeSubagents` (omitted when none), each with `agentId`, optional `name` and `label`, `mode`, and `state` (`running` or `waiting-input`). Finished subagents are not listed, and running `external` agents never appear because they have no local Session (watch `occupiedSlots` in `status` for them). Step types: `turn-start` (`turn`), `assistant` (`text`), `tool-call` (`tool`, `summary`), `tool-result` (`tool`, or `callId` when its call lies outside the window; `isError`, `summary`), `job` (`kind`, `status`, `summary`), `retry` (`retry`, optional `errorCode` and `summary`), and `turn-end` (`reason`, optional `summary`). Each text is clipped to 300 characters and `steps` to 16 KB by dropping the oldest steps; `truncated: true` reports clipping, a cut beyond `limit`, or a window that could not reach back to `sinceCursor` (gap-free event consumption is not promised).
 
@@ -450,6 +452,7 @@ The two 429 examples are a temporary rate limit (`providerRetryAfterMs` present,
 | `interactionMode` | Optional interaction route (`"whaleport"` or `"desktop"`). |
 | `autoHandoff` | Optional 60-second auto-handoff switch. |
 | `title` / `titleTruncated` | Optional, present for explicit `title`; `titleTruncated` is `true` if the host value differs from the prefixed request. |
+| `mode` | Optional; `"steer"` only when `resume` was called with `mode: "steer"`. |
 | `profile` | Optional instance name that took the request (e.g. `"desktop"` or `"web"`). |
 
 #### Session snapshot (`status` / `result` / `wait` / `stop` / `configure`)
@@ -484,7 +487,7 @@ The two 429 examples are a temporary rate limit (`providerRetryAfterMs` present,
 | Operation | Specific fields |
 | --- | --- |
 | `configure` | `sessionId`, applied `permission` / `interactionMode` / `autoHandoff`, recorded `selection` (when a current model exists), `handedOffCount` (items handed off when switching to `desktop`), plus all snapshot fields. |
-| `stop` | `sessionId`, `accepted` (`true` when host took the cancel, `false` when idle or unloaded), optional `alreadyIdle: true`, plus all snapshot fields. |
+| `stop` | `sessionId`, `accepted` (`true` when the root cancel or a subagent interrupt was admitted, `false` when both were idle or unloaded), optional `alreadyIdle: true`, optional `stoppedChildren` (interrupted subagent IDs), plus all snapshot fields. |
 | `respond` | `sessionId`, `interactionId` or `callId`, `source`, `kind`, `status` (`"responded"` or `"handed-off"`), `settled` (`"allowed-once"` / `"rejected"` / `"cancelled"` / `"answered"` / `"handed-off-to-desktop"`), plus `handedOffToDesktop: true` on handoff. |
 | `sessions` | `sessions[]` with `sessionId`, `title`, `cwd`, `running` (host root boolean), `updatedAt`, plus optional `interactionMode`, `autoHandoff`, and `permission`. |
 

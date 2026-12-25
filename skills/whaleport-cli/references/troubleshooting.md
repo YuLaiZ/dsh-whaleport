@@ -12,14 +12,15 @@
 
 ## Session issues
 
-- **Workspace missing or ambiguous.** Compare the target directory to `workspaces`. Use the registered root. Ask for clarification if the intended project cannot be identified.
+- **Workspace missing or ambiguous.** Compare the caller agent's current workspace directory to `workspaces`. Use the matching registered root and do not silently fall back to a shared parent workspace (such as `IdeaProjects`). Ask the user to add the workspace or confirm an alternative if the intended project is not registered or cannot be identified.
 - **Model unavailable or effort rejected.** Refresh `models` and check the exact provider, model, and supported effort IDs. Report any mismatch. Do not silently change the selection.
 - **Busy session.** Check pending input and wait for the current task before sending more work.
 - **Archived or unsupported session.** Ask the user to restore an archived session in DSH if needed. Use a top-level conversation ID. Side conversations and subagent IDs cannot receive these calls, including `stop` and `configure`; `progress` reaches a subagent only through `--agent` with the root as `SESSION`.
 - **`progress` rejected an agent.** `--agent` must be an ID from `activeSubagents` of that root. `external` agents have no local log (watch `occupiedSlots` in `status`), and an unreadable catalog cannot be read. `truncated: true` means part of the range was clipped; fall back to a plain query when completeness matters.
 - **No reliable reply.** Check the latest state in DSH. A disconnected client, an empty reply, or uncertain workflow state is insufficient evidence of success.
 - **Session not listed.** `sessions` only returns top-level, unarchived sessions and filters by exact workspace path. Drop `--cwd` or `--query`, raise `--limit`, or check the receipt `profile`: another instance holds the session.
-- **`stop` did not stop everything.** `accepted: false` with `alreadyIdle: true` means the root turn was idle or unloaded. Read `status` and `activeChildren` in the returned snapshot; subagents or workflows may still run and are not cancelled by `stop`.
+- **`stop` did not stop everything.** `stop` cancels the active root turn and sends interrupts to active descendant subagents asynchronously (listed in `stoppedChildren`), but does not stop workflows or subagents still starting. Pass `--agent CHILD_ID` to interrupt only one subagent without stopping the root or siblings (errors if outside the tree or unreadable). `accepted: false` with `alreadyIdle: true` means the targeted root/subagent scope was idle or unloaded. Read `status`, `activeChildren` and `occupiedSlots` in the returned snapshot to confirm convergence.
+- **`resume --steer` rejected.** Steering works while `running` (including when sibling subagents run or retry), but `input-required` and root-session `retrying: true` states are still rejected—resolve pending input first, or `stop` before continuing a retrying root session.
 - **`configure` failed.** An invalid or unavailable preset, a model outside the catalog, an unsupported effort, or no field to change is rejected before anything changes. If the permission step fails, the interaction mode, `autoHandoff`, model, and pending items are untouched. `--effort` alone needs a session with a recorded model. The returned `selection` is the recorded choice for the next step; it does not switch an in-flight request or a same-step retry. `interactionMode` and `autoHandoff` reset after a plugin reload; `permission` persists with the DSH session.
 
 ## Errors and retries

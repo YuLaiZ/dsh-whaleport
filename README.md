@@ -131,7 +131,7 @@ whaleport resume SESSION --permission read-only --prompt '复评最新改动' --
 | --- | --- |
 | 定位原会话 | `whaleport sessions --limit 10` |
 | 运行态改配置 | `whaleport configure SESSION --interaction-mode desktop` |
-| 取消当前根回合 | `whaleport stop SESSION` |
+| 取消当前回合与活跃子代理 | `whaleport stop SESSION [--agent CHILD_ID]` |
 
 `dispatch` 和 `resume` 默认递完单就立刻返回；带上 `--wait` 会先把回执打到 `stderr`，等大肥鱼干完活再把最终结果打到 `stdout`。`wait` 超时不会取消后台任务，拿同一个 `sessionId` 再等一轮就行；几小时的长活可以用 `--timeout-ms` 给到最长 24 小时，或者用 `--until-done` 一直等到收工（HTTP 和 MCP 单次仍是最长 30 分钟）。
 
@@ -149,7 +149,7 @@ whaleport resume SESSION --permission read-only --prompt '复评最新改动' --
 - **权限预设**：用 `permissions` 查可选列表，传会话 ID 可看当前生效项；不传 `permission` 时，新会话沿用 DSH 当前默认权限。三套 Skill 默认显式传 `read-only`，只在明确授权的范围内切到 `workspace-write`。
 - **标题前缀**：「标题前缀」默认勾选「WPort」，可按 `WPort → 客户端 → 接入方式` 自由组合，取消最后一项会自动关掉前缀并在重新开启时还原上次勾选项。显式 `title` 含前缀上限为 80 UTF-8 字节。
 - **审批与提问**：`dispatch` 默认走 `interactionMode: whaleport`（也可指定 `desktop`）。遇到 `input-required` 先看 `pendingDetails` 核对操作与授权，再用 `respond` 远程拍板，或一键单向转交当前实例的 DSH 界面；非阻塞的 `continued` 后台提问不会挡住读取已完成结果，也不影响续用空闲会话。`whaleport` 模式下无人领取的审批 60 秒后自动转交界面（`--no-auto-handoff` / `autoHandoff: false` 可关闭），只有 `wait` 领取才会停计时，`status` / `result` / `sessions` / `progress` 保持只读。
-- **运行态控制与错误透传**：运行中用 `configure` 改权限、交互归属和自动转交，也可按用户明确决定热改 `model` / `effort`（回执 `selection` 表示会话已记录的选择，下一 step 生效，不打断当前请求或同 step 重试，不改全局默认），用 `progress` 只读查看最新步骤、`cursor` 与活跃子代理 `activeSubagents`（运行中的 `external` 外部代理无本地日志，不会列出），用 `stop` 叫停当前回合，用 `sessions` 轻量列出顶层会话。DSH 的报错原文和 `code`、HTTP `status`、`providerRetryAfterMs` 等字段原样透传（终态在 `error`，运行期重试和子代理失败在 `runtimeErrors`），由调用方结合原文判断原因。
+- **运行态控制与错误透传**：运行中用 `configure` 改权限、交互归属和自动转交，也可按用户明确决定热改 `model` / `effort`（回执 `selection` 表示会话已记录的选择，下一 step 生效，不打断当前请求或同 step 重试，不改全局默认），用 `progress` 只读查看最新步骤、`cursor` 与活跃子代理 `activeSubagents`（运行中的 `external` 外部代理无本地日志，不会列出），用 `stop` 叫停当前回合与活跃子代理（传 `agentId` / `--agent` 可仅中断单个跑偏子代理，再用 `resume` 的 `mode: steer` / `--steer` 在运行中的主会话插队纠偏），用 `sessions` 轻量列出顶层会话。DSH 的报错原文和 `code`、HTTP `status`、`providerRetryAfterMs` 等字段原样透传（终态在 `error`，运行期重试和子代理失败在 `runtimeErrors`），由调用方结合原文判断原因。
 - **MCP & HTTP API**：在「MCP」页签选 stdio 点「复制给 AI」或「复制配置」，或切到 Streamable HTTP 一键复制带地址与令牌的现成配置；HTTP API 直接向 `/v1/<操作名>` 发带 Bearer Token 的 JSON `POST` 即可。
 
 ## 任务与会话恢复生命周期

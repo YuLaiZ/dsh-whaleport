@@ -67,9 +67,11 @@ whaleport configure SESSION --permission workspace-write
 whaleport configure SESSION --interaction-mode desktop
 whaleport configure SESSION --model zai-coding-cn/glm-5.4 --effort high
 whaleport stop SESSION
+whaleport stop SESSION --agent CHILD_ID
+whaleport resume SESSION --steer --prompt 'Redirect after stopping that subagent.'
 ```
 
-`configure` never approves a pending request; re-read `pendingDetails` after it. Change `--model` or `--effort` only on the user's explicit decision; the returned `selection` is the choice recorded for the session and takes effect on the next step (or the next `resume` when idle) without interrupting the current request or a same-step retry. `stop` returns `accepted: true` or `alreadyIdle: true` plus the latest snapshot; report subagents or workflows that still run instead of claiming everything stopped.
+`configure` never approves a pending request; re-read `pendingDetails` after it. Change `--model` or `--effort` only on the user's explicit decision; the returned `selection` is the choice recorded for the session and takes effect on the next step (or the next `resume` when idle) without interrupting the current request or a same-step retry. `stop` returns `accepted: true` (with optional `stoppedChildren`) or `alreadyIdle: true` plus the latest snapshot; report subagents or workflows that are still converging or running instead of claiming everything stopped. When `progress` shows one subagent drifting while siblings remain on track, run `whaleport stop SESSION --agent CHILD_ID` to stop only that child, then `whaleport resume SESSION --steer --prompt ...` to redirect the root session without wasting sibling work.
 
 ## Watch progress
 
@@ -79,7 +81,7 @@ While a long task runs, read `whaleport progress SESSION` when the user asks wha
 
 Use this only when the user explicitly asks you to take over an approval that already moved to the DSH interface (`source: "desktop"`, `answerableRemotely: false`). Never do it on your own: `stop` + `resume` aborts the current turn and needs confirmation.
 
-1. Run `whaleport status SESSION`. If a pending item belongs to a subagent (`isSubagent: true`), `activeChildren` or `activeSubagents` is non-empty, `occupiedSlots > 0` (for example, an external subagent or one starting/stopping), or a workflow still runs, do not run `stop` + `resume`. Explain why: `stop` only cancels the root turn (it may return `accepted: true` even while a child waits), so the child's pending approval would stay in the DSH interface, and a forced rerun could desynchronize or duplicate the children's work. Ask the user to handle it in the DSH interface for this instance, then `wait` again.
+1. Run `whaleport status SESSION`. If a pending item belongs to a subagent (`isSubagent: true`), `activeChildren` or `activeSubagents` is non-empty, `occupiedSlots > 0` (for example, an external subagent or one starting/stopping), or a workflow still runs, do not run `stop` + `resume`. Explain why: `stop` interrupts active subagents asynchronously and does not stop workflows or subagents still starting (it may return `accepted: true`), and aborting them plus a forced rerun could lose progress, desynchronize, or duplicate the children's work. Ask the user to handle it in the DSH interface for this instance, then `wait` again.
 2. For a pure root pending item with nothing else active, explain the cost: `stop` aborts the whole current turn, not just the approval, and the rerun may repeat steps and spend extra context. Obtain an explicit confirmation, or rely on the user's explicit request to rerun and take over.
 3. Run `whaleport stop SESSION`. Read the returned snapshot: the original approval must be gone (`pendingDetails` empty) and the session must be idle rather than already running a new turn from a kept queued message. If work already continues, do not add a second `resume`; `wait` instead.
 4. Once idle, run `whaleport resume SESSION --interaction-mode whaleport --no-auto-handoff --prompt 'Continue the interrupted task.' --wait` (omit `--no-auto-handoff` unless the user wants no further handoff). The explicit interaction mode is required because an omitted one keeps the in-memory route, which may be lost.

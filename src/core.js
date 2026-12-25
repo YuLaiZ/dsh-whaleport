@@ -322,7 +322,62 @@ function errorTracker(ctx, gate) {
   }
 }
 
-export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, handoffMs } = {}) {
+// 级联 stop 后按直接父会话抑制被中断子代理的 subagent-settled 通知自动反唤醒（覆盖多层嵌套）。
+function settlementSuppressor(ctx, ttlMs = 30000) {
+  const suppressed = new Map()
+  const off = []
+  function clear(sessionId) {
+    const entry = suppressed.get(sessionId)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    suppressed.delete(sessionId)
+  }
+  function suppress(sessionId, ids) {
+    if (!ids.length) return
+    const existing = suppressed.get(sessionId)
+    const children = existing?.children ?? new Set()
+    for (const childId of ids) children.add(childId)
+    clearTimeout(existing?.timer)
+    const timer = setTimeout(() => suppressed.delete(sessionId), ttlMs)
+    timer.unref?.()
+    suppressed.set(sessionId, { children, timer })
+  }
+  function remove(parentId, childId) {
+    const entry = suppressed.get(parentId)
+    if (!entry) return
+    entry.children.delete(childId)
+    if (!entry.children.size) clear(parentId)
+  }
+  if (typeof ctx.on === 'function') {
+    off.push(ctx.on('session/disposed', (session) => clear(session?.id)))
+    off.push(ctx.on('agent/pre-step', ({ agent, messages, step }, next) => {
+      const entry = suppressed.get(agent?.id)
+      if (!entry) return next()
+      if (
+        step === 1 &&
+        Array.isArray(messages) &&
+        messages.length > 0 &&
+        messages.every((m) => m?.source?.kind === 'subagent-settled' && entry.children.has(m.source?.senderSessionId))
+      ) {
+        return Promise.resolve({ kind: 'reject' })
+      }
+      clear(agent.id)
+      return next()
+    }, { prepend: true }))
+  }
+  return {
+    suppress,
+    remove,
+    clear,
+    dispose() {
+      for (const removeListener of off.splice(0)) if (typeof removeListener === 'function') removeListener()
+      for (const entry of suppressed.values()) clearTimeout(entry.timer)
+      suppressed.clear()
+    },
+  }
+}
+
+export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, handoffMs, suppressMs = 30000 } = {}) {
   const { llm, sessionController: controller, workspaceRegistry } = ctx
   const gate = interactionGate(ctx, { handoffMs })
   let releaseVersion = 0
@@ -336,6 +391,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
   }
   const titles = titleTracker(ctx, controller, fallbackMs)
   const errors = errorTracker(ctx, gate)
+  const settlements = settlementSuppressor(ctx, suppressMs)
   const permissionOf = agent => {
     const permission = agent && ctx.get?.('permissionPresets')?.current(agent.session)
     return permission ? { permission } : {}
@@ -573,6 +629,8 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
     // A submission spanning a service stop must not restore interception.
     const version = releaseVersion
     const { cwd, model, effort, prompt, interactionMode, autoHandoff } = input
+    const delivery = fresh ? 'queue' : (input.mode ?? 'queue')
+    if (!['queue', 'steer'].includes(delivery)) throw Error('Invalid mode.')
     if (interactionMode !== undefined && !['whaleport', 'desktop'].includes(interactionMode))
       throw Error('Invalid interactionMode.')
     if (autoHandoff !== undefined && typeof autoHandoff !== 'boolean') throw Error('Invalid autoHandoff.')
@@ -615,8 +673,17 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       if (!agent) throw error ?? Error('Session unavailable.')
       requireRoot(agent.session.header)
       if (!target) target = await verify(llm, { ...agent.model.current() })
-      if (!fresh && ['running', 'input-required'].includes((await status({ sessionId })).status))
-        throw Error('Session busy. Wait or handle pending input in DSH.')
+      const snap = !fresh ? await status({ sessionId }) : undefined
+      if (!fresh) {
+        if (delivery === 'queue' && ['running', 'input-required'].includes(snap.status))
+          throw Error('Session busy. Wait or handle pending input in DSH.')
+        if (delivery === 'steer') {
+          if (snap.status === 'input-required')
+            throw Error('Session is waiting for input. Handle pending input before steering.')
+          if (snap.runtimeErrors?.some((e) => !e.isSubagent && e.retrying))
+            throw Error('Session is retrying a failed request. Stop first before resuming.')
+        }
+      }
       requireWritable(sessionId)
       // controller.selectModel 会写入手动新建会话的默认值。
       agent.model.select({ ...target })
@@ -636,13 +703,15 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       // 只清除提交前已存在的旧错误；回执返回前新任务产生的错误不属于上一任务。
       const staleErrors = errors.list(sessionId)
       const receipt = await controller.prompt(
-        { sessionId, requestId, mode: 'queue', content: [{ type: 'text', text: prompt }] },
+        { sessionId, requestId, mode: delivery, content: [{ type: 'text', text: prompt }] },
         AbortSignal.timeout(30000),
       )
       if (!receipt.accepted) throw Error('DSH did not confirm receipt.')
-      errors.clearRoot(sessionId, staleErrors)
+      if (!fresh) settlements.clear(sessionId)
+      if (fresh || snap.status !== 'running') errors.clearRoot(sessionId, staleErrors)
       return {
         sessionId, requestId, status: 'accepted', selection: target, ...details, ...modeOf(sessionId), ...autoOf(sessionId),
+        ...(!fresh && delivery === 'steer' ? { mode: 'steer' } : {}),
         ...(settings?.profile ? { profile: settings.profile } : {}),
       }
     } catch (e) {
@@ -765,17 +834,89 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       }),
     }
   }
-  async function stop({ sessionId }, signal) {
-    const { agent } = await familyOf(sessionId, signal)
+  async function stop({ sessionId, agentId }, signal) {
+    if (agentId !== undefined) {
+      text(agentId, 'agentId')
+      const { agent, children, family } = await familyOf(sessionId, signal)
+      const entry = children.find((c) => c.id === agentId)
+      if (!entry) throw Error('Subagent not found in this session tree.')
+      if (entry.kind === 'diagnostic') throw Error('Cannot stop a subagent whose catalog is unreadable.')
+      // 宿主 interrupt 返回 void 且 capacityOf 仅为树级计数；对 external 子代理属于基于 occupiedSlots > 0 的 best-effort。
+      const targetActive = entry.mode === 'external'
+        ? !!agent && (ctx.subagents.capacityOf?.(agent)?.running ?? 0) > 0
+        : entry.activity !== 'inactive'
+          || gate.listPending(sessionId).some((d) => d.agentId === agentId)
+          || desktop(family).some((e) => e.agentId === agentId)
+      if (targetActive && typeof ctx.subagents?.interrupt !== 'function')
+        throw Error('Subagent interrupt unavailable.')
+      if (targetActive) ctx.subagents.interrupt(agentId, { kind: 'user' })
+      // 取消/中断已发出后再读取最新快照；同树存在无关 diagnostic 子代理时与 status() 保持一致直接报错。
+      return {
+        sessionId,
+        accepted: targetActive,
+        ...(targetActive ? { stoppedChildren: [agentId] } : { alreadyIdle: true }),
+        ...(await status({ sessionId }, signal)),
+      }
+    }
+    const { agent, children, family } = await familyOf(sessionId, signal)
     const state = await controller.state({ sessionId }, signal)
-    // 仅根回合自身活跃或等待输入时才取消；子代理或 Workflow 仍在运行不算根活跃。
     // 宿主 pendingInput 不含 WhalePort 门控拦截的交互，根挂起项同样算根活跃。
-    const accepted = !!agent && (state.running || state.pendingInput.length > 0 || gate.listPending(sessionId).some((d) => !d.isSubagent))
-    if (accepted) await controller.cancel({ sessionId })
+    const rootActive = !!agent && (
+      state.running ||
+      state.pendingInput.length > 0 ||
+      gate.listPending(sessionId).some((d) => !d.isSubagent)
+    )
+    if (rootActive) await controller.cancel({ sessionId })
+    // 收集非空闲本地后代及存在挂起交互的子代理（含多层嵌套），默认级联中断。
+    const activeIds = new Set(
+      children.filter((c) => c.kind === 'child' && c.activity !== 'inactive').map((c) => c.id),
+    )
+    for (const d of gate.listPending(sessionId)) if (d.isSubagent) activeIds.add(d.agentId)
+    for (const e of desktop(family)) if (e.agentId !== sessionId) activeIds.add(e.agentId)
+    // 外部代理无本地 Session 且宿主恒报 inactive；仅在槽位有占用时纳入 best-effort 候选且不计入 stoppedChildren。
+    const externalIds = agent && (ctx.subagents.capacityOf?.(agent)?.running ?? 0) > 0
+      ? children.filter((c) => c.kind === 'child' && c.mode === 'external' && !activeIds.has(c.id)).map((c) => c.id)
+      : []
+    const parentOf = new Map(children.filter((c) => c.kind === 'child').map((c) => [c.id, c.parentId ?? sessionId]))
+    const stoppedChildren = []
+    let externalAttempted = false
+    if (typeof ctx.subagents?.interrupt === 'function') {
+      // 在发中断前按直接父会话分组登记抑制，防止同步/微任务到达的 subagent-settled 通知反唤醒根或中间父代理。
+      const byParent = new Map()
+      for (const childId of [...activeIds, ...externalIds]) {
+        const parentId = parentOf.get(childId) ?? sessionId
+        let list = byParent.get(parentId)
+        if (!list) byParent.set(parentId, list = [])
+        list.push(childId)
+      }
+      for (const [parentId, ids] of byParent) settlements.suppress(parentId, ids)
+      for (const childId of activeIds) {
+        try {
+          ctx.subagents.interrupt(childId, { kind: 'user' })
+          stoppedChildren.push(childId)
+        } catch (e) {
+          settlements.remove(parentOf.get(childId) ?? sessionId, childId)
+          ctx.logger?.warn('WhalePort: ' + e.message)
+        }
+      }
+      for (const childId of externalIds) {
+        try {
+          ctx.subagents.interrupt(childId, { kind: 'user' })
+          externalAttempted = true
+        } catch (e) {
+          settlements.remove(parentOf.get(childId) ?? sessionId, childId)
+          ctx.logger?.warn('WhalePort: ' + e.message)
+        }
+      }
+    }
+    const accepted = rootActive || stoppedChildren.length > 0 || externalAttempted
+    const idle = !accepted && !rootActive && activeIds.size === 0 && externalIds.length === 0
+    // 同树存在无关 diagnostic 子代理时与 status() 保持一致直接报错。
     return {
       sessionId,
       accepted,
-      ...(accepted ? {} : { alreadyIdle: true }),
+      ...(idle ? { alreadyIdle: true } : {}),
+      ...(stoppedChildren.length ? { stoppedChildren } : {}),
       ...(await status({ sessionId }, signal)),
     }
   }
@@ -906,6 +1047,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       gate.dispose()
       titles.dispose()
       errors.dispose()
+      settlements.dispose()
     },
     dispatch: (i, signal, settings) => send(i, true, settings),
     resume: (i, signal, settings) => send(i, false, settings),

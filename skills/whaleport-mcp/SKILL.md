@@ -11,6 +11,8 @@ Settings pins MCP stdio to the current instance. Without `--profile`, stdio sele
 
 ## Before sending
 
+**Match the caller's workspace.** Always set `cwd` to the registered DSH workspace matching the caller agent's current workspace/project directory, unless the user explicitly names another target project. Never move up to a shared parent workspace (such as `IdeaProjects`) just to read reference repositories, docs, or avoid cross-directory approvals. If the current workspace is not registered in DSH, tell the user and ask them to add it or confirm an alternative instead of silently falling back to a parent directory.
+
 **Judge permissions in three steps.** Paths outside the workspace, `/tmp`, Docker, local services, system commands, isolated cross-directory environments and global installs are clues that trigger an evaluation, not proof that `danger-full-access` is needed. Check `permissions` and the target workspace, then: ① if the current preset covers the task, dispatch with the lowest sufficient preset (`read-only` for analysis, review, troubleshooting, lookup and unspecified cases; `workspace-write` only for explicitly authorized workspace edits or write-producing builds and tests); ② if extra approvals may be needed and each can be approved item by item, keep the lowest preset and name who approves, without promising an unattended run; ③ if the task clearly exceeds the preset or must run unattended, use the higher preset only under the user's explicit written authorization, otherwise list the restricted actions and ask first. Stop if the required preset is unavailable. Never silently downgrade and send anyway.
 
 **Separate who waits from who approves.** Follow the user's stated approval owner first. When the user wants you to follow up on results, default to `interactionMode: "whaleport"`. When the user wants a dispatch without waiting, default to `desktop` (the DSH interface for this instance) and tell the user. Re-evaluate `permission`, `interactionMode` and `autoHandoff` on every `dispatch` and `resume`: an omitted `interactionMode` on `resume` keeps the in-memory route, which is lost after a reload. Check each receipt against the request, including the actual `profile`.
@@ -61,12 +63,12 @@ Use the tools registered under `whaleport` in the current client. The client may
 | `sessions` | `{"limit":10}` | List recent top-level sessions without activating cold ones. |
 | `configure` | `{"sessionId":"SESSION","interactionMode":"whaleport","autoHandoff":false}` | Change permission, routing, auto-handoff, model or effort at runtime. |
 | `progress` | `{"sessionId":"SESSION","limit":10}` | Read the latest step summaries; only the root lists `activeSubagents`. |
-| `stop` | `{"sessionId":"SESSION"}` | Cancel the active turn and return the latest snapshot. |
+| `stop` | `{"sessionId":"SESSION"}` | Cancel the active turn and active subagents (or add `"agentId":"CHILD_ID"` to interrupt only one subagent). |
 | `respond` | `{"sessionId":"SESSION","interactionId":"ID","handoffToDesktop":true}` | Transfer a pending request to the DSH interface for this instance. |
 | `status` | `{"sessionId":"SESSION"}` | Check current activity, pending input and runtime errors. |
 | `wait` | `{"sessionId":"SESSION","timeoutMs":30000}` | Wait for the turn, descendants, and workflows, or until a runtime error needs attention. |
 | `result` | `{"sessionId":"SESSION"}` | Read the latest snapshot and reply. |
-| `resume` | `{"sessionId":"SESSION","permission":"read-only","prompt":"Review the updated candidate."}` | Send a new instruction while retaining context. |
+| `resume` | `{"sessionId":"SESSION","permission":"read-only","prompt":"Review the updated candidate."}` | Send a new instruction while retaining context (or add `"mode":"steer"` to steer a running session). |
 
 Keep each wait budget shorter than the client's tool deadline; a single request accepts at most 1800000 ms. After `resume`, call `wait` separately if the user wants the result.
 
@@ -82,11 +84,11 @@ Save each receipt: `sessionId`, actual `profile`, model, effort, permission, `in
 
 Use `progress` to read the latest persisted steps while the task runs (`limit`, `agentId` to drill into one active subagent, `sinceCursor` for the steps after an earlier `cursor`). It is read-only and never claims or cancels a pending interaction.
 
-Correct a running session with `configure` (`permission`, `interactionMode`, `autoHandoff`, `model` with optional `effort`, or `effort` alone to keep the current model) or `stop`. Change the model or reasoning effort only on the user's explicit decision. The result's `selection` is the choice recorded for the session: it applies to the next step (or the next `resume` when idle) and never interrupts the running request or a same-step retry; to switch during a retry, `stop` then `resume`. Each `wait` is limited to 30 minutes per request (`timeoutMs` up to 1800000); wait again on the same session.
+Correct a running session with `configure` (`permission`, `interactionMode`, `autoHandoff`, `model` with optional `effort`, or `effort` alone to keep the current model) or `stop` (pass `agentId` to interrupt one drifting subagent without stopping the root turn or sibling subagents, then `resume` with `mode: "steer"` to inject a correction into the running root session). Change the model or reasoning effort only on the user's explicit decision. The result's `selection` is the choice recorded for the session: it applies to the next step (or the next `resume` when idle) and never interrupts the running request or a same-step retry; to switch during a retry, `stop` then `resume`. Each `wait` is limited to 30 minutes per request (`timeoutMs` up to 1800000); wait again on the same session.
 
 ## Take over a handed-off approval
 
-When the user asks you to take over an approval that already moved to the DSH interface, call `status` first and check `pendingDetails`, active subagents (`activeChildren`, `occupiedSlots`, `progress` `activeSubagents`) and workflows. Never call `stop` + `resume` while a subagent approval, an active subagent, `occupiedSlots > 0`, or a workflow exists: `stop` only cancels the root turn (it may still return `accepted: true`) and cannot clear a subagent's pending approval, so direct the user to the DSH interface for this instance. Only for a pure root turn with nothing else active: explain that `stop` aborts the whole current turn and the rerun may repeat steps, obtain confirmation, call `stop`, confirm the approval is gone and no queued message started a new turn, `resume` with `interactionMode: "whaleport"` (plus `autoHandoff: false` when the user wants no further handoff), then `wait`. To prevent handoff from the start, dispatch with `interactionMode: "whaleport"` and `autoHandoff: false`; waiting alone cannot guarantee it. Step-by-step calls are in the session workflows reference.
+When the user asks you to take over an approval that already moved to the DSH interface, call `status` first and check `pendingDetails`, active subagents (`activeChildren`, `occupiedSlots`, `progress` `activeSubagents`) and workflows. Never call `stop` + `resume` while a subagent approval, an active subagent, `occupiedSlots > 0`, or a workflow exists: `stop` interrupts active subagents asynchronously and does not stop workflows or subagents still starting (it may still return `accepted: true`), and it would abort ongoing subagent work, so direct the user to the DSH interface for this instance. Only for a pure root turn with nothing else active: explain that `stop` aborts the whole current turn and the rerun may repeat steps, obtain confirmation, call `stop`, confirm the approval is gone and no queued message started a new turn, `resume` with `interactionMode: "whaleport"` (plus `autoHandoff: false` when the user wants no further handoff), then `wait`. To prevent handoff from the start, dispatch with `interactionMode: "whaleport"` and `autoHandoff: false`; waiting alone cannot guarantee it. Step-by-step calls are in the session workflows reference.
 
 ## Decide what to do next
 
@@ -101,7 +103,7 @@ When the user asks you to take over an approval that already moved to the DSH in
 | `failed` with `error` | Inspect `error` (`message`, `code`, `status`, `providerRetryAfterMs`, `requestId`, `offloadImages`) and apply the error rule above. |
 | `failed` or `unknown` without `error` | Inspect `reason` and the session. Report uncertainty or failure. Avoid automatic resubmission. |
 
-Use `dispatch` for a new independent task. Use `resume` only to add an instruction to an existing idle conversation. A lost receipt calls for `status` or `sessions` on that server before sending anything again.
+Use `dispatch` for a new independent task. Use `resume` to add an instruction to an existing idle conversation, or with `mode: "steer"` to inject a correction into a running session. A lost receipt calls for `status` or `sessions` on that server before sending anything again.
 
 ## References
 

@@ -105,9 +105,9 @@
 | `permissions` | 列出权限预设目录，可选查询会话当前权限 | 无 | `sessionId` |
 | `sessions` | 按最近活动轻量列出顶层未归档会话 | 无 | `cwd`, `query`, `limit` |
 | `dispatch` | 新建顶层会话并异步提交任务 | `cwd`, `model`, `prompt` | `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
-| `resume` | 向空闲顶层会话追加新指令 | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
+| `resume` | 向空闲顶层会话追加新指令，或用 `mode: steer` 向运行中会话插队纠偏 | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff`, `mode` |
 | `configure` | 运行态修改权限、交互归属、自动转交、模型或推理强度 | `sessionId` + 以下至少一项 | `permission`, `interactionMode`, `autoHandoff`, `model`, `effort` |
-| `stop` | 取消会话当前活跃的根回合 | `sessionId` | 无 |
+| `stop` | 取消会话当前活跃的回合与活跃子代理，或单停指定子代理 | `sessionId` | `agentId` |
 | `status` | 只读查看聚合快照与运行期错误 | `sessionId` | 无 |
 | `progress` | 只读查看最新步骤摘要与活跃子代理 | `sessionId` | `limit`, `agentId`, `sinceCursor` |
 | `wait` | 等待回合、子代理与 Workflow 收工或返回待决交互 | `sessionId` | `timeoutMs` |
@@ -150,7 +150,7 @@
 
 | 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `cwd` | 是 | 非空字符串 | — | 绝对路径，须恰好匹配一个已登记的工作区根目录。 |
+| `cwd` | 是 | 非空字符串 | — | 绝对路径，须恰好匹配一个已登记的工作区根目录；建议与调用方当前工作区保持一致，不要擅自上浮到公共父目录工作区。 |
 | `model` | 是 | 非空字符串 | — | `models` 返回的完整 `provider/model` 路由。 |
 | `prompt` | 是 | 非空字符串 | — | 完整任务文本，保留换行与约束。 |
 | `effort` | 否 | 非空字符串 | 模型默认值 | 须为 `model` 支持的推理强度。 |
@@ -162,7 +162,7 @@
 
 #### `resume`
 
-向空闲、未归档的顶层会话追加新指令并返回回执（附带 `profile`）。
+向空闲、未归档的顶层会话追加新指令（或传 `mode: "steer"` 向运行中会话插队纠偏），并返回回执（附带 `profile`）。
 
 | 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
@@ -175,6 +175,7 @@
 | `client` | 条件必填 | 非空字符串 | — | 启用「客户端」标题前缀且显式传入 `title` 时必填。 |
 | `interactionMode` | 否 | `"whaleport"` \| `"desktop"` | 保留内存旧值 | 插件重载后内存路由丢失，关心归属时请显式传入。 |
 | `autoHandoff` | 否 | 布尔值 | 保留内存旧值 | 显式传入则覆盖旧值。 |
+| `mode` | 否 | `"queue"` \| `"steer"` | `"queue"` | `steer` 允许在会话 `running`（含兄弟子代理运行中）时向主会话插队纠偏（`input-required` 与根会话自身重试期仍拒绝，子代理重试不拦截）。 |
 
 ### 运行态控制工具：`configure` / `stop`
 
@@ -197,9 +198,10 @@
 
 | 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `sessionId` | 是 | 非空字符串 | — | 取消当前活跃的根回合（保留排队消息）。 |
+| `sessionId` | 是 | 非空字符串 | — | 取消当前活跃的根回合与活跃子代理（保留排队消息）。 |
+| `agentId` | 否 | 非空字符串 | 不传（停整棵树） | 仅中断该根会话树内的指定子代理，不动主会话与兄弟子代理；不在树内或目录不可读时报错。对 `external` 子代理基于树级 `occupiedSlots > 0` 做 best-effort 中断。 |
 
-返回 `accepted: true`，或根回合已空闲/已卸载时返回 `accepted: false` 与 `alreadyIdle: true`；两者都附带最新快照，子代理或 Workflow 仍在运行时不会被取消。
+返回 `accepted: true`（可选 `stoppedChildren` 列出已中断的子代理 ID），或目标范围（根回合与活跃子代理，或指定的单个子代理）均已空闲/已卸载时返回 `accepted: false` 与 `alreadyIdle: true`；不停止 Workflow 或尚未启动完成的子代理。两者都附带最新快照，取消与中断异步收敛，请结合 `status`、`activeChildren` 和 `occupiedSlots` 判断。
 
 ### 监控与结果工具：`status` / `progress` / `wait` / `result`
 

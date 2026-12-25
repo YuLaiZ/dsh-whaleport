@@ -1106,6 +1106,12 @@ test('dispatch 与 resume 回执附带 profile 与 autoHandoff，sessions、stop
   h.state.running = true
   assert.equal((await cli(['stop', 's'])).accepted, true)
   assert.deepEqual(sent('stop'), { sessionId: 's' })
+  h.children.push({ kind: 'child', id: 'c1', parentId: 's', mode: 'continuable', activity: 'running' })
+  assert.deepEqual((await cli(['stop', 's', '--agent', 'c1'])).stoppedChildren, ['c1'])
+  assert.deepEqual(sent('stop'), { sessionId: 's', agentId: 'c1' })
+  assert.equal((await cli(['resume', 's', '--steer', '--prompt', 'fix'])).mode, 'steer')
+  assert.deepEqual(sent('resume'), { sessionId: 's', mode: 'steer', prompt: 'fix' })
+  h.children.length = 0
   h.state.running = false
   const configured = await cli(['configure', 's', '--permission', 'auto', '--interaction-mode', 'desktop', '--no-auto-handoff'])
   assert.equal(configured.permission, 'auto')
@@ -1153,6 +1159,9 @@ test('dispatch 与 resume 回执附带 profile 与 autoHandoff，sessions、stop
     [[...dispatch, '--wait', '--until-done', '--timeout-ms', '1000'], /--until-done or --timeout-ms/],
     [[...dispatch, '--until-done'], /--until-done requires/],
     [['resume', 's', '--prompt', 'go', '--until-done'], /--until-done requires/],
+    [[...dispatch, '--steer'], /--steer requires resume/],
+    [['stop', 's', '--steer'], /--steer requires resume/],
+    [['status', 's', '--agent', 'c1'], /Invalid argument: agentId/],
     [['status', 's', '--until-done'], /--until-done requires/],
     [[...dispatch, '--auto-handoff', '--no-auto-handoff'], /--auto-handoff or --no-auto-handoff/],
     [['resume', 's', '--prompt', 'go', '--auto-handoff', '--no-auto-handoff'], /--auto-handoff or --no-auto-handoff/],

@@ -105,9 +105,9 @@ After saving your client settings and restarting/reloading the client:
 | `permissions` | List permission presets and optionally inspect a session | None | `sessionId` |
 | `sessions` | List top-level unarchived sessions lightly by recent activity | None | `cwd`, `query`, `limit` |
 | `dispatch` | Create a top-level session and submit a task asynchronously | `cwd`, `model`, `prompt` | `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
-| `resume` | Send a new instruction to an idle top-level session | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
+| `resume` | Send a new instruction to an idle session, or steer a running session with `mode: steer` | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff`, `mode` |
 | `configure` | Change permission, routing, auto-handoff, model, or effort at runtime | `sessionId` + at least one | `permission`, `interactionMode`, `autoHandoff`, `model`, `effort` |
-| `stop` | Cancel the active root turn of a session | `sessionId` | None |
+| `stop` | Cancel the active turn and active subagents, or interrupt one subagent | `sessionId` | `agentId` |
 | `status` | Read aggregated snapshot and runtime errors | `sessionId` | None |
 | `progress` | Read latest step summaries and active subagents | `sessionId` | `limit`, `agentId`, `sinceCursor` |
 | `wait` | Wait for turn, subagents, and workflows to settle or request input | `sessionId` | `timeoutMs` |
@@ -150,7 +150,7 @@ Creates a top-level session and submits the task asynchronously. The receipt inc
 
 | Argument | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
-| `cwd` | Yes | Non-empty string | — | Absolute path matching exactly one registered workspace root. |
+| `cwd` | Yes | Non-empty string | — | Absolute path matching exactly one registered workspace root. Match the caller's current workspace rather than falling back to a shared parent workspace. |
 | `model` | Yes | Non-empty string | — | Exact `provider/model` route from `models`. |
 | `prompt` | Yes | Non-empty string | — | Full task text including line breaks and constraints. |
 | `effort` | No | Non-empty string | Model default | Effort ID supported by `model`. |
@@ -162,7 +162,7 @@ Creates a top-level session and submits the task asynchronously. The receipt inc
 
 #### `resume`
 
-Appends a new instruction to an idle, unarchived top-level session and returns a receipt (with `profile`).
+Appends a new instruction to an idle, unarchived top-level session (or pass `mode: "steer"` to inject a correction into a running session) and returns a receipt (with `profile`).
 
 | Argument | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
@@ -175,6 +175,7 @@ Appends a new instruction to an idle, unarchived top-level session and returns a
 | `client` | Conditional | Non-empty string | — | Required when the Client prefix is enabled and `title` is supplied. |
 | `interactionMode` | No | `"whaleport"` \| `"desktop"` | Keep in-memory route | Lost after plugin reload; pass again when it matters. |
 | `autoHandoff` | No | Boolean | Keep old value | Explicit value overrides the previous setting. |
+| `mode` | No | `"queue"` \| `"steer"` | `"queue"` | `steer` allows injecting a correction into a `running` session (including while sibling subagents run). `input-required` and root-session retrying states are still rejected (subagent retries do not block steering). |
 
 ### Runtime control: `configure` / `stop`
 
@@ -197,9 +198,10 @@ Changes settings of a top-level session at runtime. **Pass at least one option b
 
 | Argument | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
-| `sessionId` | Yes | Non-empty string | — | Cancels the active root turn while keeping queued messages. |
+| `sessionId` | Yes | Non-empty string | — | Cancels the active root turn and active subagents (keeping queued messages). |
+| `agentId` | No | Non-empty string | Omitted (whole tree) | Interrupts only that subagent in this session tree without stopping the root turn or sibling subagents; errors if outside the tree or unreadable. For `external` subagents this is best-effort based on tree-level `occupiedSlots > 0`. |
 
-Returns `accepted: true`, or `accepted: false` with `alreadyIdle: true` when the root turn was idle or unloaded; both include the latest snapshot, and subagents or workflows still running are not cancelled.
+Returns `accepted: true` (with optional `stoppedChildren` listing interrupted subagent IDs), or `accepted: false` with `alreadyIdle: true` when the target scope (root turn and active subagents, or the named subagent) was idle or unloaded; does not stop workflows or subagents still starting. Both include the latest snapshot—cancellation and interrupts converge asynchronously, so check `status`, `activeChildren`, and `occupiedSlots`.
 
 ### Monitoring and results: `status` / `progress` / `wait` / `result`
 

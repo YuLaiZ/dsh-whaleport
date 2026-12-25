@@ -74,9 +74,9 @@ whaleport models [--provider ID]
 whaleport permissions [SESSION]
 whaleport sessions [--cwd DIR] [--query TEXT] [--limit N]
 whaleport dispatch --model PROVIDER/MODEL [--cwd DIR] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
-whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
+whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--steer] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
 whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--model PROVIDER/MODEL] [--effort LEVEL]
-whaleport stop SESSION
+whaleport stop SESSION [--agent CHILD_ID]
 whaleport status SESSION
 whaleport progress SESSION [--limit N] [--agent CHILD_ID] [--since-cursor N]
 whaleport wait SESSION [--timeout-ms MS | --until-done]
@@ -138,7 +138,7 @@ whaleport mcp [--profile NAME]
 | 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
 | `--model PROVIDER/MODEL` | 是 | 非空字符串 | — | 须使用 `models` 返回的完整 `provider/model` 路由。 |
-| `--cwd DIR` | 否 | 路径字符串 | 当前目录 | 相对路径转为绝对路径，须恰好匹配已登记的工作区根目录（不会自动向上查找父目录）。 |
+| `--cwd DIR` | 否 | 路径字符串 | 当前目录 | 相对路径转为绝对路径，须恰好匹配已登记的工作区根目录（不会自动向上查找父目录）。建议与调用方当前工作区保持一致，不要擅自上浮到公共父目录工作区。 |
 | `--effort ID` | 否 | 非空字符串 | 模型默认值 | 须为 `--model` 支持的推理强度。 |
 | `--permission PRESET` | 否 | `permissions` 的 `options[].value` | 宿主默认 | 不能写入 `custom`。只读评审建议显式传 `read-only`。 |
 | `--title TEXT` | 否 | 非空字符串 | 自动摘要 | 固定标题并关闭自动摘要，含前缀最多 80 个 UTF-8 字节；回执含 `title`、`titleTruncated`。 |
@@ -152,7 +152,7 @@ whaleport mcp [--profile NAME]
 
 #### `resume`
 
-向空闲、未归档的顶层会话追加消息并返回回执（同样附带 `profile`）。
+向空闲、未归档的顶层会话追加消息（传 `--steer` 可向运行中的会话插队纠偏），并返回回执（同样附带 `profile`）。
 
 | 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
@@ -164,6 +164,7 @@ whaleport mcp [--profile NAME]
 | `--client NAME` | 条件必填 | 非空字符串 | — | 勾选「客户端」前缀且显式传 `--title` 时必填；普通 `resume` 无需提供。 |
 | `--interaction-mode` | 否 | `whaleport` \| `desktop` | 保留内存旧值 | 插件重载后内存路由丢失，关心归属时请显式传入。 |
 | `--auto-handoff` / `--no-auto-handoff` | 否 | 布尔开关（互斥） | 保留内存旧值 | 显式传入则覆盖旧值。 |
+| `--steer` | 否 | 布尔开关 | `false` | 映射为 `mode: "steer"`；允许在会话 `running`（含兄弟子代理运行中）时向主会话插队纠偏（`input-required` 与根会话自身重试期仍拒绝，子代理重试不拦截）。 |
 | `--prompt TEXT` | 条件必填 | UTF-8 字符串 | 从 `stdin` 读取 | 省略时从 `stdin` 读取任务文本；未提供且 `stdin` 为 TTY 时报错。 |
 | `--wait` | 否 | 布尔开关 | `false` | 先向 `stderr` 输出回执，再等待并返回结果。 |
 | `--timeout-ms MS` | 否 | 整数 `1`–`86400000` | `30000` | 仅可配合 `--wait`，与 `--until-done` 互斥。 |
@@ -191,8 +192,9 @@ whaleport mcp [--profile NAME]
 | 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
 | `SESSION` | 是 | 位置参数（顶层会话 ID） | — | 会话不存在会报错；子会话与侧会话 ID 不支持。 |
+| `--agent CHILD_ID` | 否 | 非空字符串 | 不传（停整棵树） | 仅中断该根会话树内的指定子代理，不动主会话与兄弟子代理；不在树内或目录不可读时报错。对 `external` 子代理基于树级 `occupiedSlots > 0` 做 best-effort 中断。 |
 
-取消当前活跃的根回合，保留排队消息。宿主接收取消时返回 `accepted: true`；根回合已空闲或已卸载时返回 `accepted: false` 与 `alreadyIdle: true`（即使子代理或 Workflow 仍在运行，`stop` 也不会取消它们）。两者都附带最新聚合快照，请结合 `status` 与 `activeChildren` 判断是否真正停下。由于排队消息被保留，取消后可能已开始新回合，回执丢失时不要盲目重发 `stop`。
+取消当前活跃的根回合（保留排队消息），并默认向活跃后代子代理（含多层嵌套）发送中断信号；传 `--agent CHILD_ID` 时仅中断该子代理，不取消根回合或其他兄弟子代理。不停止 Workflow 或尚未启动完成的子代理。根回合取消或至少一个子代理中断被接受时返回 `accepted: true`（附带可选 `stoppedChildren` 列出已中断的子代理 ID）；根回合和活跃子代理均空闲或已卸载时返回 `accepted: false` 与 `alreadyIdle: true`。由于取消与中断均异步收敛，两者都附带最新聚合快照，请结合 `status`、`activeChildren` 与 `occupiedSlots` 判断是否真正停下。由于排队消息被保留，取消后可能已开始新回合，回执丢失时不要盲目重发 `stop`。
 
 ### 监控与结果：`status` / `progress` / `wait` / `result`
 

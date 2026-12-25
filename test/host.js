@@ -8,7 +8,8 @@ export function host() {
     jobs = [],
     pending = [],
     items = [],
-    cancels = []
+    cancels = [],
+    interrupts = []
   const state = { running: false, pendingInput: [], queue: [], cursor: 0, hasMore: false }
   let current
   const agent = {
@@ -68,11 +69,15 @@ export function host() {
         return { accepted: true }
       },
     },
-    subagents: { capacityOf: () => ({ running: 0 }), listDescendants: () => children },
+    subagents: {
+      capacityOf: () => ({ running: 0 }),
+      listDescendants: () => children,
+      interrupt: (id, authority) => { interrupts.push({ id, authority }) },
+    },
     jobs: { list: (id) => jobs.filter((j) => j.owner === id) },
     typertGateway: { getPendingRemoteEvents: () => pending },
   }
-  return { ctx, agent, events, childEvents, add, finish, state, prompts, children, jobs, pending, items, cancels }
+  return { ctx, agent, events, childEvents, add, finish, state, prompts, children, jobs, pending, items, cancels, interrupts }
 }
 
 export function titleHost() {

@@ -15,9 +15,9 @@ Shared rules: JSON object with `additionalProperties: false`; strings must conta
 | `permissions` | None | `sessionId` (top-level string; omit for catalog only) |
 | `sessions` | None | `cwd` (abs workspace path), `query` (case-insensitive title substring), `limit` (int `1`–`100`, default `20`) |
 | `dispatch` | `cwd`, `model`, `prompt` | `effort` (supported by `model`), `permission` (never `custom`), `title` (≤80 UTF-8 bytes w/ prefix), `client` (required if Client prefix enabled), `interactionMode` (`"whaleport"`\|`"desktop"`, default `"whaleport"`), `autoHandoff` (bool, default `true`) |
-| `resume` | `sessionId`, `prompt` | `model`, `effort` (requires `model`), `permission` (never `custom`), `title` (≤80 UTF-8 bytes), `client` (required if Client prefix enabled & `title` set), `interactionMode` (default keep memory), `autoHandoff` (bool, default keep old) |
+| `resume` | `sessionId`, `prompt` | `model`, `effort` (requires `model`), `permission` (never `custom`), `title` (≤80 UTF-8 bytes), `client` (required if Client prefix enabled & `title` set), `interactionMode` (default keep memory), `autoHandoff` (bool, default keep old), `mode` (`"queue"`\|`"steer"`, default `"queue"`) |
 | `configure` | `sessionId` + ≥1 setting | `permission` (never `custom`), `interactionMode` (`"whaleport"`\|`"desktop"`), `autoHandoff` (bool, keep old), `model` (default effort if `effort` omitted), `effort` (alone keeps current model) |
-| `stop` | `sessionId` | None (top-level only; keeps queued messages) |
+| `stop` | `sessionId` | `agentId` (interrupt only that subagent without stopping the root or siblings; otherwise top-level cancel keeps queued messages and cascades to active subagents) |
 | `status` | `sessionId` | None (read-only) |
 | `progress` | `sessionId` | `limit` (int `1`–`50`, default `10`), `agentId` (child from `activeSubagents`; rejects `external`), `sinceCursor` (int ≥`0`, bounded window) |
 | `result` | `sessionId` | None (read-only; includes `reply` when completed) |
@@ -82,7 +82,7 @@ Requires `cwd`, `model` and `prompt`. `effort` is optional. Use an absolute regi
 {"sessionId":"session-123","permission":"read-only","interactionMode":"whaleport","prompt":"Check the fixes.","client":"Codex","model":"zai-coding-cn/glm-5.4","effort":"max"}
 ```
 
-Requires `sessionId` and `prompt`. Omit both model options to keep the current selection. Use an explicit override only when requested. Both send operations return immediately. Call `wait` separately.
+Requires `sessionId` and `prompt`. Omit both model options to keep the current selection. Use an explicit override only when requested. Pass `mode: "steer"` to inject a correction into a running session at the next step (for example, while sibling subagents continue); `input-required` and root-session `retrying: true` states are still rejected (subagent retries do not block steering). Both send operations return immediately. Call `wait` separately.
 
 ### configure
 
@@ -98,7 +98,7 @@ Requires `sessionId` plus at least one of `permission`, `interactionMode`, `auto
 {"sessionId":"session-123"}
 ```
 
-Cancels the active root turn and keeps queued messages. Returns `accepted: true` when the host took the cancel, or `accepted: false` with `alreadyIdle: true` when the root turn was idle or unloaded (even if subagents or workflows still run), plus the latest aggregated snapshot. A missing session errors; subagent and side session IDs are rejected. Because queued messages are kept, a new turn may already have started, so never resend `stop` blindly after a lost receipt.
+Cancels the active root turn (keeping queued messages) and by default sends a user interrupt to active descendant subagents (nested included). Pass `agentId` to interrupt only that subagent without touching the root turn or sibling subagents (errors if outside the tree or unreadable). Does not stop workflows or subagents still starting. Returns `accepted: true` when the root cancel or at least one subagent interrupt was admitted (with optional `stoppedChildren` listing the interrupted subagent IDs), or `accepted: false` with `alreadyIdle: true` when both the root turn and active subagents were idle or unloaded, plus the latest aggregated snapshot. Because cancellation and interrupts converge asynchronously, check `status`, `activeChildren` and `occupiedSlots`. A missing session errors; subagent and side session IDs are rejected. Because queued messages are kept, a new turn may already have started, so never resend `stop` blindly after a lost receipt.
 
 ### status
 

@@ -105,14 +105,15 @@ Tasks:
   dispatch --model provider/model [--effort ID] [--cwd DIR] [--prompt TEXT]
            [--wait [--timeout-ms MS | --until-done]]
                                 Start a new DSH session and send a task
-  resume SESSION [--model provider/model [--effort ID]] [--prompt TEXT]
+  resume SESSION [--model provider/model [--effort ID]] [--steer] [--prompt TEXT]
                  [--wait [--timeout-ms MS | --until-done]]
-                                Send a follow-up instruction to an existing session
+                                Send a follow-up instruction to an idle session, or use --steer to inject into a running session
   configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop]
                     [--auto-handoff | --no-auto-handoff] [--model PROVIDER/MODEL] [--effort LEVEL]
                                 Change permission, interaction routing, auto-handoff, model or effort at runtime
                                 (--effort alone keeps the current model; the choice applies to the next step)
-  stop SESSION                  Cancel the active turn of a session and return its latest status
+  stop SESSION [--agent CHILD_ID]
+                                Cancel the active turn and active subagents, or only interrupt one subagent with --agent
 
 Options for dispatch, resume and configure:
   --interaction-mode whaleport|desktop
@@ -183,6 +184,7 @@ Notes:
       ),
       ...Object.fromEntries(['agent', 'since-cursor'].map((k) => [k, { type: 'string' }])),
       wait: { type: 'boolean' },
+      steer: { type: 'boolean' },
       'until-done': { type: 'boolean' },
       'auto-handoff': { type: 'boolean' },
       'no-auto-handoff': { type: 'boolean' },
@@ -214,6 +216,9 @@ Notes:
     input.agentId = input.agent
     delete input.agent
   }
+  if (input.steer && name !== 'resume') throw Error('--steer requires resume.')
+  if (input.steer) input.mode = 'steer'
+  delete input.steer
   if (input['auto-handoff'] && input['no-auto-handoff']) throw Error('Choose --auto-handoff or --no-auto-handoff.')
   if (input['auto-handoff'] || input['no-auto-handoff']) input.autoHandoff = !!input['auto-handoff']
   delete input['auto-handoff']

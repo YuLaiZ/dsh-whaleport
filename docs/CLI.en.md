@@ -74,9 +74,9 @@ whaleport models [--provider ID]
 whaleport permissions [SESSION]
 whaleport sessions [--cwd DIR] [--query TEXT] [--limit N]
 whaleport dispatch --model PROVIDER/MODEL [--cwd DIR] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
-whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
+whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--steer] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
 whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--model PROVIDER/MODEL] [--effort LEVEL]
-whaleport stop SESSION
+whaleport stop SESSION [--agent CHILD_ID]
 whaleport status SESSION
 whaleport progress SESSION [--limit N] [--agent CHILD_ID] [--since-cursor N]
 whaleport wait SESSION [--timeout-ms MS | --until-done]
@@ -138,7 +138,7 @@ Creates a new top-level session and submits the task asynchronously. The receipt
 | Option | Required | Type / values | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
 | `--model PROVIDER/MODEL` | Yes | Non-empty string | — | Full `provider/model` route returned by `models`. |
-| `--cwd DIR` | No | Path string | Current directory | Relative paths resolve to absolute and must match a registered workspace root (parent directories are not searched). |
+| `--cwd DIR` | No | Path string | Current directory | Relative paths resolve to absolute and must match a registered workspace root (parent directories are not searched). Match the caller's current workspace rather than falling back to a shared parent workspace. |
 | `--effort ID` | No | Non-empty string | Model default | Must be supported by `--model`. |
 | `--permission PRESET` | No | `options[].value` from `permissions` | Host default | Cannot set `custom`. Pass `read-only` explicitly for read-only reviews. |
 | `--title TEXT` | No | Non-empty string | Auto summary | Pins the title and disables automatic summaries; up to 80 UTF-8 bytes including prefix. Receipt includes `title` and `titleTruncated`. |
@@ -152,7 +152,7 @@ Creates a new top-level session and submits the task asynchronously. The receipt
 
 #### `resume`
 
-Appends a message to an idle, unarchived top-level session and returns a receipt (also carrying `profile`).
+Appends a message to an idle, unarchived top-level session (or pass `--steer` to inject a correction into a running session) and returns a receipt (also carrying `profile`).
 
 | Option | Required | Type / values | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
@@ -164,6 +164,7 @@ Appends a message to an idle, unarchived top-level session and returns a receipt
 | `--client NAME` | Conditional | Non-empty string | — | Required when the Client prefix is enabled and `--title` is explicitly passed; optional on plain `resume`. |
 | `--interaction-mode` | No | `whaleport` \| `desktop` | Keep in-memory route | Lost after plugin reload; pass again when it matters. |
 | `--auto-handoff` / `--no-auto-handoff` | No | Boolean flags (mutually exclusive) | Keep old value | Explicit flag overrides the previous value. |
+| `--steer` | No | Boolean flag | `false` | Maps to `mode: "steer"`; lets you inject a correction into a `running` session (including while sibling subagents run). `input-required` and root-session retrying states are still rejected (subagent retries do not block steering). |
 | `--prompt TEXT` | Conditional | UTF-8 string | Read from `stdin` | Omit to read from `stdin`. Errors if omitted and `stdin` is a TTY. |
 | `--wait` | No | Boolean flag | `false` | Prints receipt on `stderr`, then waits and prints result on `stdout`. |
 | `--timeout-ms MS` | No | Integer `1`–`86,400,000` | `30,000` | Requires `--wait`; mutually exclusive with `--until-done`. |
@@ -191,8 +192,9 @@ Execution order: validate the preset and model route first (any failure short-ci
 | Option | Required | Type / values | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
 | `SESSION` | Yes | Positional (top-level session ID) | — | Missing sessions error; subagent and side session IDs are rejected. |
+| `--agent CHILD_ID` | No | Non-empty string | Omitted (whole tree) | Interrupts only that subagent in this session tree without stopping the root turn or sibling subagents; errors if outside the tree or unreadable. For `external` subagents this is best-effort based on tree-level `occupiedSlots > 0`. |
 
-Cancels the active root turn and keeps queued messages. Returns `accepted: true` when the host took the cancel, or `accepted: false` with `alreadyIdle: true` when the root turn was idle or unloaded (even if subagents or workflows still run, `stop` does not cancel them). Both include the latest aggregated snapshot; check `status` and `activeChildren` before reporting everything stopped. Because queued messages are kept, a new turn may already have started after a cancel, so never resend `stop` blindly after a lost receipt.
+Cancels the active root turn (keeping queued messages) and by default sends a user interrupt to active descendant subagents (nested included). Pass `--agent CHILD_ID` to interrupt only that subagent without cancelling the root turn or sibling subagents. Does not stop workflows or subagents still starting. Returns `accepted: true` when the root cancel or at least one subagent interrupt was admitted (with optional `stoppedChildren` listing interrupted subagent IDs), or `accepted: false` with `alreadyIdle: true` when both the root turn and active subagents were idle or unloaded. Because cancellation and interrupts converge asynchronously, both include the latest aggregated snapshot; check `status`, `activeChildren`, and `occupiedSlots` before reporting everything stopped. Because queued messages are kept, a new turn may already have started after a cancel, so never resend `stop` blindly after a lost receipt.
 
 ### Monitoring and results: `status` / `progress` / `wait` / `result`
 

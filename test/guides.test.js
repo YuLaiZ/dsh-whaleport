@@ -26,6 +26,8 @@ test('三套 Skill 各自包含全部引用，HTTP 和 MCP 参数示例符合工
     const refs = [...main.matchAll(/\]\((references\/[^)]+)\)/g)].map(([, link]) => read(dir + '/' + link))
     assert.equal(refs.length, 3)
     const content = [main, ...refs].join('\n')
+    assert.doesNotMatch(content, /are not cancelled by `stop`/)
+    assert.doesNotMatch(main, /Use `resume` only to add an instruction to an existing idle conversation/)
     for (const { name } of tools) assert.ok(content.includes(name))
     if (kind !== 'cli') {
       const seen = new Set()
@@ -55,7 +57,7 @@ test('双语指南同步 13 个操作、运行态控制、自动转交、进展�
     for (const file of ['docs/CLI', 'docs/HTTP-API', 'docs/MCP']) {
       const guide = read(file + suffix)
       for (const name of names) assert.ok(guide.includes(name), file + suffix + ' ' + name)
-      for (const term of ['autoHandoff', 'runtimeErrors', 'providerRetryAfterMs', 'alreadyIdle', 'handedOffCount', 'profile',
+      for (const term of ['autoHandoff', 'runtimeErrors', 'providerRetryAfterMs', 'alreadyIdle', 'stoppedChildren', 'handedOffCount', 'profile',
         'progress', 'activeSubagents', 'selection', 'external', 'truncated'])
         assert.ok(guide.includes(term), file + suffix + ' ' + term)
       assert.doesNotMatch(guide, zh ? /九个操作|十二个操作|共 9 个工具|共 12 个工具/ : /Nine operations|nine tools|Twelve operations|twelve tools|all 12 tools/)
@@ -82,7 +84,11 @@ test('三套 Skill 与 CLI 参考覆盖进展查看、模型热改与已转交�
       assert.match(text, /progress/)
     }
     // 核心规则在 SKILL.md，详细步骤在 session-workflows.md；红线与 selection 语义保持不变。
+    assert.match(skill, /Match the caller's workspace/)
+    assert.match(skill, /parent workspace/)
     assert.match(skill, /only on the user's explicit decision/)
+    assert.match(skill, /steer/)
+    assert.match(skill, kind === 'cli' ? /--agent/ : /agentId/)
     assert.match(skill, /same-step retry/)
     assert.match(skill, /cannot guarantee/)
     assert.match(flows, /activeSubagents/)
@@ -130,6 +136,7 @@ test('双语 CLI、HTTP API 与 MCP 手册的参数表覆盖全部 13 个操作�
     prompt: '--prompt',
     interactionMode: '--interaction-mode',
     autoHandoff: '--auto-handoff',
+    mode: '--steer',
     timeoutMs: '--timeout-ms',
     agentId: '--agent',
     sinceCursor: '--since-cursor',
@@ -204,5 +211,19 @@ test('双语 CLI、HTTP API 与 MCP 手册的参数表覆盖全部 13 个操作�
     for (const field of ['rootSessionId', 'answerableRemotely', 'toolArgumentsPreview', 'multiSelect', 'intent', 'seq', 'time']) {
       assert.ok(http.includes(`\`${field}\``), `docs/HTTP-API${suffix} missing response field ${field}`)
     }
+    const receiptSection = http.split(/^#### /m).find((s) => /^(?:接收回执|Dispatch \/ resume receipt)/.test(s)) ?? ''
+    assert.match(receiptSection, /^\| `mode` \|/m, `docs/HTTP-API${suffix} receipt table missing mode`)
+    // 校验顶部速查表/总览表同步包含 --steer / mode 与 --agent / agentId。
+    const cliQuick = cli.split(/^## /m).find((s) => /^(?:命令速查|Command reference)/i.test(s)) ?? ''
+    assert.match(cliQuick, /resume SESSION[^\n]*\[--steer\]/, `docs/CLI${suffix} quick ref missing [--steer]`)
+    assert.match(cliQuick, /stop SESSION \[--agent CHILD_ID\]/, `docs/CLI${suffix} quick ref missing [--agent CHILD_ID]`)
+    const httpOverview = http.match(/^\| `resume` \|[^\n]+$/m)?.[0] ?? ''
+    assert.match(httpOverview, /\[mode\]/, `docs/HTTP-API${suffix} overview missing [mode]`)
+    const httpStopOverview = http.match(/^\| `stop` \|[^\n]+$/m)?.[0] ?? ''
+    assert.match(httpStopOverview, /\[agentId\]/, `docs/HTTP-API${suffix} overview missing [agentId]`)
+    const mcpOverview = mcp.match(/^\| `resume` \|[^\n]+$/m)?.[0] ?? ''
+    assert.match(mcpOverview, /`mode`/, `docs/MCP${suffix} overview missing mode`)
+    const mcpStopOverview = mcp.match(/^\| `stop` \|[^\n]+$/m)?.[0] ?? ''
+    assert.match(mcpStopOverview, /`agentId`/, `docs/MCP${suffix} overview missing agentId`)
   }
 })

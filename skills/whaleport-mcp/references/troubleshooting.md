@@ -11,19 +11,20 @@
 
 ## Session issues
 
-- **Workspace missing or ambiguous.** Compare the target directory to `workspaces`. Use the registered root. Ask for clarification if the intended project cannot be identified.
+- **Workspace missing or ambiguous.** Compare the caller agent's current workspace directory to `workspaces`. Use the matching registered root and do not silently fall back to a shared parent workspace (such as `IdeaProjects`). Ask the user to add the workspace or confirm an alternative if the intended project is not registered or cannot be identified.
 - **Model unavailable or effort rejected.** Refresh `models` and check the exact provider, model, and supported effort IDs. Report any mismatch. Do not silently change the selection.
 - **Busy session.** Check pending input and wait for the current task before sending more work.
 - **Archived or unsupported session.** Ask the user to restore an archived session in DSH if needed. Use a top-level conversation ID. Side conversations and subagent IDs cannot receive these calls, including `stop` and `configure`.
 - **No reliable reply.** Check the latest state in DSH. A disconnected client, an empty reply, or uncertain workflow state is insufficient evidence of success.
 - **Session not listed.** `sessions` only returns top-level, unarchived sessions and filters by exact workspace path. Drop `cwd` or `query`, raise `limit`, or check the receipt `profile`: another server holds the session.
-- **`stop` did not stop everything.** `accepted: false` with `alreadyIdle: true` means the root turn was idle or unloaded. Read `status` and `activeChildren` in the returned snapshot; subagents or workflows may still run and are not cancelled by `stop`.
+- **`stop` did not stop everything.** `stop` cancels the active root turn and sends interrupts to active descendant subagents asynchronously (listed in `stoppedChildren`), but does not stop workflows or subagents still starting. Pass `agentId` to interrupt only one subagent without stopping the root or siblings (errors if outside the tree or unreadable). `accepted: false` with `alreadyIdle: true` means the targeted root/subagent scope was idle or unloaded. Read `status`, `activeChildren` and `occupiedSlots` in the returned snapshot to confirm convergence.
+- **`resume` with `mode: "steer"` rejected.** Steering works while `running` (including when sibling subagents run or retry), but `input-required` and root-session `retrying: true` states are still rejected—resolve pending input first, or `stop` before continuing a retrying root session.
 - **`configure` failed.** An invalid or unavailable preset, a model outside the catalog or an unsupported effort, or no field to change, is rejected before anything changes. If the permission step fails, the interaction mode, `autoHandoff`, model, and pending items are untouched. `effort` alone needs a session with a recorded model. `interactionMode` and `autoHandoff` reset after a plugin reload; `permission` persists with the DSH session.
 
 ## Errors and retries
 
 - **HTTP 429.** Read `error.message`, `code`, `status` and `providerRetryAfterMs`. A short retry hint is a temporary limit; a quota message is exhaustion even when the code says `RATE_LIMIT` or `UNKNOWN`. If the text is missing, say the cause is unknown.
-- **`retrying: true` in `runtimeErrors`.** The host is still retrying; the status stays `running`. Do not `resume`. To pause, `stop` and keep the session. Only an explicit request to continue with another model justifies `stop`, confirm, then `resume`.
+- **`retrying: true` in `runtimeErrors`.** The host is still retrying; the status stays `running`. Do not `resume` (only a root-session retry blocks `mode: "steer"`; subagent retries do not). To pause, `stop` and keep the session. Only an explicit request to continue with another model justifies `stop`, confirm, then `resume`.
 - **Same error repeated.** `wait` reports an unchanged error once and then keeps waiting; `status` and `result` keep showing it. A changed message, code or status is reported again. Any `turn/end` clears retry records.
 - **Subagent failed, root still running.** `runtimeErrors` carries `isSubagent: true` and the child `sessionId` with `retrying: false`. Report it; do not treat the run as successful.
 

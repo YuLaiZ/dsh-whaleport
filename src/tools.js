@@ -5,6 +5,7 @@ const types = {
   timeoutMs: { type: 'integer', minimum: 1, maximum: 1800000 },
   interactionMode: { ...string, enum: ['whaleport', 'desktop'] },
   autoHandoff: flag,
+  mode: { ...string, enum: ['queue', 'steer'] },
   limit: { type: 'integer', minimum: 1, maximum: 100 },
   sinceCursor: { type: 'integer', minimum: 0 },
   decision: { ...string, enum: ['allow-once', 'reject', 'cancel'] },
@@ -37,6 +38,7 @@ const fields = {
   effort: 'Reasoning effort ID supported by the selected model. Requires model.',
   provider: 'Provider ID to filter the model catalog.',
   prompt: 'Full task text, including line breaks and user constraints.',
+  mode: 'Delivery mode for resume: queue (default, requires an idle session) or steer (inject into a running session at the next step without stopping active subagents).',
   sessionId: 'Top-level DSH session ID returned by dispatch.',
   agentId: 'Subagent session ID from activeSubagents. Reads that one subagent of the root session.',
   sinceCursor: 'Event cursor from an earlier progress call. Returns only later steps within the recent window.',
@@ -50,6 +52,9 @@ const overrides = {
   configure: {
     effort: { description: 'Reasoning effort ID supported by the selected or current model. Pass it alone to keep the current model.' },
   },
+  stop: {
+    agentId: { description: 'Optional subagent session ID in this session tree to interrupt without stopping the root turn or sibling subagents.' },
+  },
 }
 const definitions = {
   models: ['List DSH model routes and supported reasoning efforts.', [], ['provider']],
@@ -61,9 +66,9 @@ const definitions = {
     ['effort', 'permission', 'title', 'client', 'interactionMode', 'autoHandoff'],
   ],
   resume: [
-    'Send a new instruction to an idle session. Keeps its model by default. Use wait after a timeout.',
+    'Send a new instruction to an idle session, or steer a running session with mode: steer. Keeps its model by default. Use wait after a timeout.',
     ['sessionId', 'prompt'],
-    ['model', 'effort', 'permission', 'title', 'client', 'interactionMode', 'autoHandoff'],
+    ['model', 'effort', 'permission', 'title', 'client', 'interactionMode', 'autoHandoff', 'mode'],
   ],
   respond: [
     'Respond to one pending interaction. Supply exactly one locator and one action.',
@@ -83,7 +88,7 @@ const definitions = {
     ['limit', 'agentId', 'sinceCursor'],
   ],
   sessions: ['List top-level sessions by recent activity without activating cold ones.', [], ['cwd', 'query', 'limit']],
-  stop: ['Cancel the active root turn of a session and return its latest status.', ['sessionId']],
+  stop: ['Cancel the active turn and active subagents of a session, or interrupt one subagent by agentId, and return its latest status.', ['sessionId'], ['agentId']],
   configure: [
     'Change permission, interactionMode, autoHandoff, model, or effort of a top-level session at runtime. Pass at least one.',
     ['sessionId'],

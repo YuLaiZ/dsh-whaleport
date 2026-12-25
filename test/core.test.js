@@ -1119,7 +1119,7 @@ test('sessions 传入不存在的 cwd 时不匹配 cwd 缺失或已删除目录�
   assert.deepEqual((await api.sessions({ cwd: '/path/that/does/not/exist' })).sessions, [])
 })
 
-test('stop 区分运行、等待输入、空闲、已卸载、不存在与子会话，根空闲子代理运行时不误报', async t => {
+test('stop 区分运行、等待输入、空闲、已卸载、不存在与子会话，并默认级联中断活跃子代理', async t => {
   const h = titleHost(), api = operations(h.ctx)
   t.after(() => api.dispose())
   await api.dispatch(task)
@@ -1128,8 +1128,10 @@ test('stop 区分运行、等待输入、空闲、已卸载、不存在与子会
   assert.equal(stopped.accepted, true)
   assert.equal(stopped.alreadyIdle, undefined)
   assert.equal(stopped.stopped, undefined)
+  assert.equal(stopped.stoppedChildren, undefined)
   assert.equal(stopped.status, 'running')
   assert.deepEqual(h.cancels, [{ sessionId: 's' }])
+  assert.deepEqual(h.interrupts, [])
   h.state.running = false
   h.state.pendingInput = ['approval']
   stopped = await api.stop(id)
@@ -1141,29 +1143,42 @@ test('stop 区分运行、等待输入、空闲、已卸载、不存在与子会
   stopped = await api.stop(id)
   assert.equal(stopped.accepted, false)
   assert.equal(stopped.alreadyIdle, true)
+  assert.equal(stopped.stoppedChildren, undefined)
   assert.equal(stopped.status, 'completed')
   assert.equal(stopped.reply, '结果')
+  // 根空闲但有活跃子代理时，只中断子代理，不调用根 cancel，返回 accepted: true 与 stoppedChildren。
   h.children.push({ kind: 'child', id: 'child', activity: 'running' })
   stopped = await api.stop(id)
-  assert.equal(stopped.accepted, false)
-  assert.equal(stopped.alreadyIdle, true)
+  assert.equal(stopped.accepted, true)
+  assert.equal(stopped.alreadyIdle, undefined)
+  assert.deepEqual(stopped.stoppedChildren, ['child'])
   assert.equal(stopped.status, 'running')
   assert.deepEqual(stopped.activeChildren, ['child'])
   assert.equal(h.cancels.length, 2)
+  assert.deepEqual(h.interrupts, [{ id: 'child', authority: { kind: 'user' } }])
+  // 根和活跃子代理同时运行时，两者均被取消/中断。
+  h.state.running = true
+  stopped = await api.stop(id)
+  assert.equal(stopped.accepted, true)
+  assert.deepEqual(stopped.stoppedChildren, ['child'])
+  assert.equal(h.cancels.length, 3)
+  assert.equal(h.interrupts.length, 2)
+  h.state.running = false
   h.children.length = 0
   h.agents.delete('s')
   stopped = await api.stop(id)
   assert.equal(stopped.accepted, false)
   assert.equal(stopped.alreadyIdle, true)
+  assert.equal(stopped.stoppedChildren, undefined)
   assert.equal(stopped.status, 'completed')
   assert.equal(stopped.permission, undefined)
-  assert.equal(h.cancels.length, 2)
+  assert.equal(h.cancels.length, 3)
   await assert.rejects(api.stop({ sessionId: 'missing' }), /not found/)
   h.agent.session.header.origin = 'subagent'
   await assert.rejects(api.stop(id), /top-level/)
 })
 
-test('仅 WhalePort 门控存在根挂起交互且宿主空闲时 stop 仍取消，子代理挂起项不算根活跃', async t => {
+test('仅 WhalePort 门控存在挂起交互且宿主空闲时 stop 分别取消根或中断子代理', async t => {
   const h = titleHost(), api = operations(h.ctx)
   t.after(() => api.dispose())
   await api.dispatch(task)
@@ -1173,18 +1188,248 @@ test('仅 WhalePort 门控存在根挂起交互且宿主空闲时 stop 仍取消
   h.ctx.subagents.rootOf = agent => (agent === child ? { id: 's' } : undefined)
   const childPending = request({ agent: child, toolName: 'bash', callId: 'c' }, () => 'next')
   let stopped = await api.stop(id)
-  assert.equal(stopped.accepted, false)
-  assert.equal(stopped.alreadyIdle, true)
+  assert.equal(stopped.accepted, true)
+  assert.equal(stopped.alreadyIdle, undefined)
+  assert.deepEqual(stopped.stoppedChildren, ['child'])
   assert.equal(h.cancels.length, 0)
+  assert.deepEqual(h.interrupts, [{ id: 'child', authority: { kind: 'user' } }])
   await api.respond({ ...id, interactionId: stopped.pendingDetails[0].interactionId, decision: 'reject' })
   assert.equal(await childPending, 'rejected')
   const rootPending = request({ agent: h.agent, toolName: 'bash', callId: 'r' }, () => 'next')
   stopped = await api.stop(id)
   assert.equal(stopped.accepted, true)
+  assert.equal(stopped.stoppedChildren, undefined)
   assert.deepEqual(h.cancels, [{ sessionId: 's' }])
   assert.equal(stopped.status, 'input-required')
   await api.respond({ ...id, interactionId: stopped.pendingDetails[0].interactionId, decision: 'reject' })
   assert.equal(await rootPending, 'rejected')
+})
+
+test('stop 单个子代理中断失败不阻断兄弟子代理，支持无 interrupt 宿主降级与 external 槽位 best-effort 中断', async t => {
+  const h = titleHost(), api = operations(h.ctx)
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.finish()
+  // c1 抛错不影响 c2 被中断，且只有成功的 c2 进入 stoppedChildren。
+  h.children.push(
+    { kind: 'child', id: 'c1', activity: 'running' },
+    { kind: 'child', id: 'c2', activity: 'running' },
+    { kind: 'child', id: 'ext1', mode: 'external', activity: 'inactive' },
+  )
+  h.ctx.subagents.capacityOf = () => ({ running: 1 })
+  const calls = []
+  h.ctx.subagents.interrupt = (targetId, authority) => {
+    calls.push({ id: targetId, authority })
+    if (targetId === 'c1') throw Error('child gone')
+  }
+  let stopped = await api.stop(id)
+  assert.equal(stopped.accepted, true)
+  assert.deepEqual(stopped.stoppedChildren, ['c2'])
+  assert.deepEqual(calls, [
+    { id: 'c1', authority: { kind: 'user' } },
+    { id: 'c2', authority: { kind: 'user' } },
+    { id: 'ext1', authority: { kind: 'user' } },
+  ])
+  // 宿主未暴露 interrupt 时：活跃子代理不误报 alreadyIdle。
+  h.ctx.subagents.interrupt = undefined
+  h.ctx.subagents.capacityOf = () => ({ running: 0 })
+  stopped = await api.stop(id)
+  assert.equal(stopped.accepted, false)
+  assert.equal(stopped.alreadyIdle, undefined)
+  assert.equal(stopped.stoppedChildren, undefined)
+  // 根空闲、仅 external 子代理且槽位有占用时：accepted: true，不计入 stoppedChildren 且不误报 alreadyIdle。
+  h.children.length = 0
+  h.children.push({ kind: 'child', id: 'ext-only', mode: 'external', activity: 'inactive' })
+  h.ctx.subagents.capacityOf = () => ({ running: 1 })
+  // 老宿主无 interrupt 且仅 external 占槽时，同样不误报 alreadyIdle。
+  stopped = await api.stop(id)
+  assert.equal(stopped.accepted, false)
+  assert.equal(stopped.alreadyIdle, undefined)
+  assert.equal(stopped.stoppedChildren, undefined)
+  const extCalls = []
+  h.ctx.subagents.interrupt = (targetId, authority) => { extCalls.push({ id: targetId, authority }) }
+  stopped = await api.stop(id)
+  assert.equal(stopped.accepted, true)
+  assert.equal(stopped.alreadyIdle, undefined)
+  assert.equal(stopped.stoppedChildren, undefined)
+  assert.deepEqual(extCalls, [{ id: 'ext-only', authority: { kind: 'user' } }])
+  // 桌面挂起项触发子代理级联中断。
+  h.children.length = 0
+  h.children.push({ kind: 'child', id: 'desk-child', mode: 'continuable', activity: 'inactive' })
+  h.ctx.subagents.capacityOf = () => ({ running: 0 })
+  h.pending.push({ agentId: 'desk-child', event: 'approval/request' })
+  extCalls.length = 0
+  stopped = await api.stop(id)
+  assert.equal(stopped.accepted, true)
+  assert.deepEqual(stopped.stoppedChildren, ['desk-child'])
+  assert.deepEqual(extCalls, [{ id: 'desk-child', authority: { kind: 'user' } }])
+  h.pending.length = 0
+  h.children.length = 0
+  // 全部空闲且无挂起项时才返回 alreadyIdle。
+  stopped = await api.stop(id)
+  assert.equal(stopped.accepted, false)
+  assert.equal(stopped.alreadyIdle, true)
+  assert.equal(stopped.stoppedChildren, undefined)
+})
+
+test('stop 传 agentId 仅中断指定子代理，不影响主会话与兄弟子代理并校验目标边界', async t => {
+  const h = titleHost(), api = operations(h.ctx)
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  h.state.running = true
+  h.children.push(
+    { kind: 'child', id: 'c1', mode: 'continuable', activity: 'running' },
+    { kind: 'child', id: 'c2', mode: 'continuable', activity: 'running' },
+    { kind: 'child', id: 'idle-child', mode: 'continuable', activity: 'inactive' },
+    { kind: 'child', id: 'ext1', mode: 'external', activity: 'inactive' },
+  )
+  // 仅中断 c1，不取消根回合、不动 c2。
+  let stopped = await api.stop({ ...id, agentId: 'c1' })
+  assert.equal(stopped.accepted, true)
+  assert.equal(stopped.alreadyIdle, undefined)
+  assert.deepEqual(stopped.stoppedChildren, ['c1'])
+  assert.deepEqual(h.cancels, [])
+  assert.deepEqual(h.interrupts, [{ id: 'c1', authority: { kind: 'user' } }])
+  // 空闲子代理返回 alreadyIdle。
+  stopped = await api.stop({ ...id, agentId: 'idle-child' })
+  assert.equal(stopped.accepted, false)
+  assert.equal(stopped.alreadyIdle, true)
+  assert.equal(stopped.stoppedChildren, undefined)
+  assert.equal(h.interrupts.length, 1)
+  // 外部子代理依据槽位占用判定是否活跃。
+  stopped = await api.stop({ ...id, agentId: 'ext1' })
+  assert.equal(stopped.accepted, false)
+  assert.equal(stopped.alreadyIdle, true)
+  h.ctx.subagents.capacityOf = () => ({ running: 1 })
+  stopped = await api.stop({ ...id, agentId: 'ext1' })
+  assert.equal(stopped.accepted, true)
+  assert.deepEqual(stopped.stoppedChildren, ['ext1'])
+  assert.deepEqual(h.interrupts.at(-1), { id: 'ext1', authority: { kind: 'user' } })
+  // 桌面挂起项对单目标子代理同样视为活跃。
+  h.children.length = 0
+  h.children.push(
+    { kind: 'child', id: 'c1', mode: 'continuable', activity: 'inactive' },
+    { kind: 'child', id: 'c2', mode: 'continuable', activity: 'running' },
+  )
+  h.pending.push({ agentId: 'c1', event: 'approval/request' })
+  h.ctx.subagents.interrupt = (targetId, authority) => { h.interrupts.push({ id: targetId, authority }) }
+  stopped = await api.stop({ ...id, agentId: 'c1' })
+  assert.equal(stopped.accepted, true)
+  assert.deepEqual(stopped.stoppedChildren, ['c1'])
+  h.pending.length = 0
+  // 不存在、根自身与 unreadable 均拒绝。
+  await assert.rejects(api.stop({ ...id, agentId: 'nope' }), /Subagent not found/)
+  await assert.rejects(api.stop({ ...id, agentId: 's' }), /Subagent not found/)
+  h.children.push({ kind: 'diagnostic', id: 'bad' })
+  await assert.rejects(api.stop({ ...id, agentId: 'bad' }), /unreadable/)
+  // 显式单目标中断抛错时直接向上抛出。
+  h.ctx.subagents.interrupt = () => { throw Error('interrupt boom') }
+  await assert.rejects(api.stop({ ...id, agentId: 'c2' }), /interrupt boom/)
+  // 老宿主无 interrupt 且目标子代理活跃时明确抛错，不误报 alreadyIdle。
+  h.ctx.subagents.interrupt = undefined
+  await assert.rejects(api.stop({ ...id, agentId: 'c2' }), /Subagent interrupt unavailable/)
+})
+
+test('resume 支持 mode: steer 在运行中会话插队纠偏，保留子代理错误并拦截等待输入和重试期', async t => {
+  const h = titleHost(), api = operations(h.ctx)
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  // 子代理运行且子代理已产生终态错误时，默认 queue 拒发，steer 可投递且不清空子代理错误。
+  const child = h.childAgent('c1')
+  h.ctx.subagents.rootOf = agent => (agent === child ? { id: 's' } : undefined)
+  h.children.push({ kind: 'child', id: 'c1', mode: 'continuable', activity: 'running' })
+  h.fire('turn/end', { turn: 1, reason: { kind: 'error', error: { message: 'child fail', code: 'ERR' } } }, child.session)
+  await assert.rejects(api.resume({ ...id, prompt: '默认排队' }), /Session busy/)
+  const steered = await api.resume({ ...id, prompt: '纠正方向', mode: 'steer' })
+  assert.equal(steered.status, 'accepted')
+  assert.equal(steered.mode, 'steer')
+  assert.equal(h.prompts.at(-1).mode, 'steer')
+  assert.equal((await api.status(id)).runtimeErrors?.length, 1)
+  // 根会话自身运行中也可 steer；仅子代理重试期不拦截主会话 steer，只有根自身重试期拦截。
+  h.state.running = true
+  h.fire('llm/retry', { retryId: 'rc1', retry: 1, maxRetries: 3, delayMs: 1000, provider: 'zai', failure: { message: 'child rate limit', code: 'RATE_LIMIT' } }, child.session)
+  const rootSteer = await api.resume({ ...id, prompt: '跳过重试子代理', mode: 'steer' })
+  assert.equal(rootSteer.status, 'accepted')
+  assert.equal(rootSteer.mode, 'steer')
+  h.state.running = false
+  // 等待输入与根自身重试期仍拒绝 steer。
+  h.state.pendingInput = ['approval']
+  await assert.rejects(api.resume({ ...id, prompt: '再纠偏', mode: 'steer' }), /waiting for input/)
+  h.state.pendingInput = []
+  h.fire('llm/retry', { retryId: 'r1', retry: 1, maxRetries: 3, delayMs: 1000, provider: 'zai', failure: { message: 'rate limit', code: 'RATE_LIMIT' } })
+  await assert.rejects(api.resume({ ...id, prompt: '重试纠偏', mode: 'steer' }), /retrying/)
+  // 空闲会话也可 steer，并正常清理根自身旧重试错误。
+  h.children.length = 0
+  h.fire('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  h.finish()
+  const idleSteer = await api.resume({ ...id, prompt: '继续', mode: 'steer' })
+  assert.equal(idleSteer.mode, 'steer')
+  assert.equal(h.prompts.at(-1).mode, 'steer')
+  assert.equal((await api.status(id)).runtimeErrors, undefined)
+  // 默认 resume 仍以 queue 投递且不返回 mode 字段。
+  const plain = await api.resume({ ...id, prompt: '普通续用' })
+  assert.equal(plain.mode, undefined)
+  assert.equal(h.prompts.at(-1).mode, 'queue')
+})
+
+test('级联 stop 抑制被中断子代理的 subagent-settled 通知唤醒根会话，用户消息、resume 与单停不抑制', async t => {
+  const h = titleHost(), api = operations(h.ctx, { suppressMs: 40 })
+  t.after(() => api.dispose())
+  await api.dispatch(task)
+  const preStep = h.listeners.get('agent/pre-step')
+  assert.equal(typeof preStep, 'function')
+  h.children.push(
+    { kind: 'child', id: 'c1', parentId: 's', mode: 'continuable', activity: 'running' },
+    { kind: 'child', id: 'g1', parentId: 'c1', mode: 'continuable', activity: 'running' },
+  )
+  // 级联 stop 后，被中断子代理 c1 的纯结算通知与孙子代理 g1 发往 c1 的结算通知在 step 1 均被拒绝，不调用 next()。
+  await api.stop(id)
+  let nextCalls = 0
+  const next = () => { nextCalls++; return Promise.resolve({ kind: 'enter', messages: [] }) }
+  const settledMsg = { source: { kind: 'subagent-settled', senderSessionId: 'c1' } }
+  const grandSettledMsg = { source: { kind: 'subagent-settled', senderSessionId: 'g1' } }
+  assert.deepEqual(await preStep({ agent: { id: 's' }, messages: [settledMsg], step: 1 }, next), { kind: 'reject' })
+  assert.deepEqual(await preStep({ agent: { id: 'c1' }, messages: [grandSettledMsg], step: 1 }, next), { kind: 'reject' })
+  assert.equal(nextCalls, 0)
+  // 混合 [settledMsg, userMsg] 或 step > 1 时放行并清除抑制。
+  const userMsg = { source: { kind: 'user' } }
+  assert.equal((await preStep({ agent: { id: 's' }, messages: [settledMsg, userMsg], step: 1 }, next)).kind, 'enter')
+  assert.equal((await preStep({ agent: { id: 's' }, messages: [settledMsg], step: 1 }, next)).kind, 'enter')
+  assert.equal((await preStep({ agent: { id: 'c1' }, messages: [grandSettledMsg], step: 2 }, next)).kind, 'enter')
+  assert.equal((await preStep({ agent: { id: 'c1' }, messages: [grandSettledMsg], step: 1 }, next)).kind, 'enter')
+  assert.equal(nextCalls, 4)
+  // interrupt 抛错时剔除该失败子代理，不误抑制其后续结算通知。
+  h.children.length = 0
+  h.children.push(
+    { kind: 'child', id: 'c-fail', parentId: 's', mode: 'continuable', activity: 'running' },
+    { kind: 'child', id: 'c-ok', parentId: 's', mode: 'continuable', activity: 'running' },
+  )
+  h.ctx.subagents.interrupt = (targetId) => { if (targetId === 'c-fail') throw Error('fail') }
+  await api.stop(id)
+  const failSettled = { source: { kind: 'subagent-settled', senderSessionId: 'c-fail' } }
+  const okSettled = { source: { kind: 'subagent-settled', senderSessionId: 'c-ok' } }
+  assert.deepEqual(await preStep({ agent: { id: 's' }, messages: [okSettled], step: 1 }, next), { kind: 'reject' })
+  assert.equal((await preStep({ agent: { id: 's' }, messages: [failSettled], step: 1 }, next)).kind, 'enter')
+  assert.equal(nextCalls, 5)
+  // session/disposed 自动清理抑制。
+  h.ctx.subagents.interrupt = (targetId, authority) => { h.interrupts.push({ id: targetId, authority }) }
+  await api.stop(id)
+  h.release({ id: 's', header: {} })
+  assert.equal((await preStep({ agent: { id: 's' }, messages: [okSettled], step: 1 }, next)).kind, 'enter')
+  // TTL 到期自动清理抑制。
+  await api.stop(id)
+  await new Promise((r) => setTimeout(r, 60))
+  assert.equal((await preStep({ agent: { id: 's' }, messages: [okSettled], step: 1 }, next)).kind, 'enter')
+  // 用户主动 resume 后立即清除抑制。
+  await api.stop(id)
+  h.children.length = 0
+  h.finish()
+  await api.resume({ ...id, prompt: '继续' })
+  assert.equal((await preStep({ agent: { id: 's' }, messages: [okSettled], step: 1 }, next)).kind, 'enter')
+  // 单目标 stop --agent 不抑制结算通知，以便主会话收到子代理已停止的通知。
+  h.children.push({ kind: 'child', id: 'c1', parentId: 's', mode: 'continuable', activity: 'running' })
+  await api.stop({ ...id, agentId: 'c1' })
+  assert.equal((await preStep({ agent: { id: 's' }, messages: [settledMsg], step: 1 }, next)).kind, 'enter')
 })
 
 test('configure 权限失败短路不切模式不转交，whaleport 转 desktop 批量转交，desktop 转 whaleport 只接管新交互', async t => {
@@ -1723,13 +1968,16 @@ test('validate 校验 configure 至少一项、autoHandoff 布尔与 sessions/pr
   validate('configure', { ...id, interactionMode: 'desktop' })
   assert.throws(() => validate('stop', {}))
   validate('stop', id)
+  validate('stop', { ...id, agentId: 'c1' })
+  assert.throws(() => validate('stop', { ...id, agentId: ' ' }))
   for (const limit of [0, 101, 2.5, '10']) assert.throws(() => validate('sessions', { limit }))
   validate('sessions', { limit: 100 })
   validate('sessions', {})
   assert.throws(() => validate('sessions', { unknown: 1 }))
   assert.throws(() => validate('dispatch', { ...task, autoHandoff: 1 }))
   assert.throws(() => validate('resume', { ...id, prompt: '继续', autoHandoff: 'no' }))
+  assert.throws(() => validate('resume', { ...id, prompt: '继续', mode: 'invalid' }))
   validate('dispatch', { ...task, autoHandoff: false })
-  validate('resume', { ...id, prompt: '继续', autoHandoff: false })
+  validate('resume', { ...id, prompt: '继续', autoHandoff: false, mode: 'steer' })
   assert.equal(tools.find(t => t.name === 'wait').inputSchema.properties.timeoutMs.maximum, 1800000)
 })
