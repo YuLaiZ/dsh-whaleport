@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 
@@ -7,7 +9,8 @@ const { window } = new JSDOM('<main></main>')
 const { document } = window
 Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true })
 const { createRoot } = await import('react-dom/client')
-let Settings, label, localeChanged, NavIcon
+let Settings, localeChanged
+const registeredSlots = []
 const language = (active) =>
   act(async () => {
     localeChanged({ active })
@@ -25,13 +28,16 @@ window.__ModuleLoader__ = {
         localeChanged = handler
       },
       slots: {
-        inject: (_, register) => register(),
-        register(slot, component) {
-          if (slot.name === 'settings.section.icon') NavIcon = component
-          if (slot.name === 'settings.section') {
-            Settings = component
-            label = slot.label
+        inject(injectName, register) {
+          const prevLen = registeredSlots.length
+          register()
+          for (let i = prevLen; i < registeredSlots.length; i++) {
+            registeredSlots[i].injectName = injectName
           }
+        },
+        register(slot, component) {
+          registeredSlots.push({ injectName: null, slot, component })
+          if (slot.name === 'plugins.bundle.config') Settings = component
         },
       },
     })
@@ -304,7 +310,6 @@ test('安装失败后重新检查链接状态，保留用户正在编辑的端�
 
 test('英文导航、各组件 AI 指令和配置遵守软链接与令牌边界', async (t) => {
   const { copied, clipboard } = await mount(t, {}, 'en')
-  assert.equal(label(), 'WhalePort')
   assert.match(page(), /Running/)
   scope = 'main'
   await click('Copy token')
@@ -346,9 +351,8 @@ test('英文导航、各组件 AI 指令和配置遵守软链接与令牌边界'
   assert.ok(!page().includes(secret))
 })
 
-test('切换语言更新导航、提示和指令，保留草稿与选项，不重新请求', async (t) => {
+test('切换语言更新提示和指令，保留草稿与选项，不重新请求', async (t) => {
   const { requests, copied } = await mount(t)
-  assert.equal(label(), '大肥鱼码头')
   await edit('12345')
   await switchTab('mcp')
   scope = '[role=tabpanel]'
@@ -357,7 +361,6 @@ test('切换语言更新导航、提示和指令，保留草稿与选项，不�
   scope = 'main'
   await click('重新生成')
   await language('en')
-  assert.equal(label(), 'WhalePort')
   assert.equal(requests.length, 1)
   assert.equal(document.querySelector('input[type=number]').value, '12345')
   assert.match(page(), /AI instructions copied/)
@@ -370,7 +373,6 @@ test('切换语言更新导航、提示和指令，保留草稿与选项，不�
   assert.match(copied(), /restart or reload/)
   assert.doesNotMatch(copied(), /whaleport-mcp/)
   await language('zh')
-  assert.equal(label(), '大肥鱼码头')
   assert.match(page(), /已复制 AI 指令/)
   await click('复制给 AI')
   assert.match(copied(), /名为「whaleport」的 MCP 服务/)
@@ -411,12 +413,24 @@ test('设置冲突消息随语言更新，系统错误保留原文，复制失�
   assert.ok(!page().includes(secret))
 })
 
-test('导航图标跟随文字颜色与宿主尺寸', () => {
-  const icon = NavIcon({ size: 24 })
-  assert.equal(icon.type, 'svg')
-  assert.equal(icon.props.stroke, 'currentColor')
-  assert.equal(icon.props.width, 24)
-  assert.equal(icon.props.height, 24)
+test('plugins.bundle.config 注册契约', () => {
+  assert.equal(registeredSlots.length, 1)
+  const [{ injectName, slot, component }] = registeredSlots
+  assert.equal(injectName, 'plugins.bundle.config')
+  assert.equal(slot.name, 'plugins.bundle.config')
+  assert.equal(slot.key, '@yulaiz/dsh-whaleport')
+  assert.equal(component({ view: 'summary' }), null)
+  assert.ok(React.isValidElement(component({ view: 'page' })))
+  assert.ok(React.isValidElement(component()))
+})
+
+test('client.js 可在同一全局上下文中重复加载执行', () => {
+  const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+  const sandbox = vm.createContext({ window: { __ModuleLoader__: { load() {} } } })
+  assert.doesNotThrow(() => {
+    vm.runInContext(source, sandbox)
+    vm.runInContext(source, sandbox)
+  })
 })
 test('无效端口只显示校验提示，回车应用新端口，非 JSON 网关响应显示本地化错误', async (t) => {
   const { requests } = await mount(t)
@@ -848,14 +862,18 @@ test('连接配置损坏未重建时，两处复制令牌按钮和标题前缀�
   assert.ok(button('复制令牌').disabled)
 })
 
-test('独立设置页横幅加载失败后移除图片', async t => {
+test('横幅加载失败后移除图片', async t => {
   await mount(t)
-  const heading = document.querySelector('header.wp-settings-heading')
-  const banner = heading.querySelector('img.wp-banner[src="/api/whaleport/banner"]')
+  const root = document.querySelector('.wp-settings')
+  assert.equal(root.querySelector('.wp-settings-heading'), null)
+  assert.equal(root.querySelector('h2'), null)
+  const banner = root.querySelector('img.wp-banner[src="/api/whaleport/banner"]')
+  assert.ok(banner)
+  assert.equal(banner.parentElement, root)
   assert.equal(banner.getAttribute('alt'), '')
   assert.notEqual(banner.getAttribute('loading'), 'lazy')
   await act(async () => banner.dispatchEvent(new window.Event('error')))
-  assert.equal(heading.querySelector('img'), null)
+  assert.equal(root.querySelector('img'), null)
 })
 
 test('取消最后一项关闭前缀，再开启恢复原选择', async t => {
@@ -870,14 +888,10 @@ test('取消最后一项关闭前缀，再开启恢复原选择', async t => {
   assert.equal(button('WPort').getAttribute('aria-pressed'), 'false')
 })
 
-test('独立标题、前缀多选、开关与局部错误反馈', async t => {
+test('前缀多选、开关与局部错误反馈', async t => {
   const { requests, state } = await mount(t)
-  const heading = document.querySelector('.wp-settings-heading')
-  assert.equal(heading.querySelector('h2').textContent, '大肥鱼码头')
-  assert.equal(heading.querySelector('p').textContent,
-    '大肥鱼码头开张了！让其他 AI 助手和本机脚本通过 CLI、MCP 或 HTTP API 随时找大肥鱼干活。')
-  assert.ok(document.querySelector('.wp-settings style').textContent.includes(
-    '[data-plugin-config] .wp-settings-heading {display:none}'))
+  assert.equal(document.querySelector('.wp-settings-heading'), null)
+  assert.equal(document.querySelector('.wp-settings h2'), null)
   assert.equal(button('WPort').getAttribute('aria-pressed'), 'true')
   const toggle = button('标题前缀')
   assert.equal(toggle.closest('section').querySelector('strong').textContent, '会话标题')
@@ -902,9 +916,6 @@ test('独立标题、前缀多选、开关与局部错误反馈', async t => {
   await click('WPort')
   await click('客户端')
   await language('en')
-  assert.equal(heading.querySelector('h2').textContent, 'WhalePort')
-  assert.equal(heading.querySelector('p').textContent,
-    'WhalePort is open for business! Let AI assistants and local scripts hand off tasks to DSH anytime via CLI, MCP, or HTTP API.')
   const card = button('Title prefix').closest('section')
   assert.equal(card.querySelector('strong').textContent, 'Session titles')
   assert.equal(card.querySelector('.wp-note').textContent, prefixHelp)

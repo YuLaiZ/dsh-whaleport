@@ -6,7 +6,7 @@ Run one command from your terminal to delegate tasks to your local DSH, check pr
 
 ## Quick setup
 
-1. Open DSH Settings → **WhalePort** and make sure **Service** shows **Running**.
+1. Open DSH **Plugins → WhalePort → Settings** and make sure **Service** shows **Running**.
 2. Switch to **Command line (CLI)** under **Connection methods**.
 3. Click **Install** and confirm to install the `whaleport` command on this machine.
 

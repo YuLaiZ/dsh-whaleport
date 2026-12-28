@@ -6,7 +6,7 @@ Connect MCP-native AI assistants such as Claude Code, Cursor, and Codex to your 
 
 ## Quick setup
 
-1. Open DSH Settings → **WhalePort** and make sure **Service** shows **Running**.
+1. Open DSH **Plugins → WhalePort → Settings** and make sure **Service** shows **Running**.
 2. Switch to **MCP** under **Connection methods**.
 3. Copy the configuration for your client's transport and add it to your MCP client. `stdio` is recommended for daily local use.
 

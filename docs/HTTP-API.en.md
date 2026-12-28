@@ -6,7 +6,7 @@ Call the local HTTP API from your scripts or programs to delegate tasks to DSH, 
 
 ## Quick setup
 
-1. Open DSH Settings → **WhalePort** and make sure **Service** shows **Running**.
+1. Open DSH **Plugins → WhalePort → Settings** and make sure **Service** shows **Running**.
 2. Switch to **HTTP API** under **Connection methods**.
 3. Expand **Example request** and click **Copy example** to get the `curl` command for this instance.
 

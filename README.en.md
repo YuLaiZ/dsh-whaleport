@@ -39,7 +39,7 @@ Three companion Agent Skills teach your other AI assistants how to boss Whale-ch
 @yulaiz/dsh-whaleport
 ```
 
-Click **Enable Now** and reload when prompted. Keep DSH running and open **WhalePort** in Settings to start taking jobs—pick the connection lane you like, set it up right there, and install its companion Skill alongside it.
+Click **Enable Now** and reload when prompted. Keep DSH running and open **Plugins → WhalePort → Settings** to start taking jobs—pick the connection lane you like, set it up right there, and install its companion Skill alongside it.
 
 ---
 

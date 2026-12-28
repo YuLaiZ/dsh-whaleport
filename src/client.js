@@ -1,6 +1,7 @@
 window.__ModuleLoader__.load({
   id: '@yulaiz/dsh-whaleport',
   factory(require) {
+    const PACKAGE_NAME = '@yulaiz/dsh-whaleport'
     const { createElement: h, useState, useEffect } = require('react')
     const names = { cli: 'CLI', 'whaleport-cli': 'CLI Skill', 'whaleport-mcp': 'MCP Skill', 'whaleport-http': 'HTTP API Skill' }
     const isChinese = (lang) => /^zh(?:-|$)/i.test(lang)
@@ -31,8 +32,7 @@ window.__ModuleLoader__.load({
     }
     const css = `
       .wp-settings {font-size:13px;line-height:1.6;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
-      .wp-settings-heading {margin-bottom:14px}
-      .wp-banner {width:100%;aspect-ratio:3/1;object-fit:cover;display:block;margin-top:12px;
+      .wp-banner {width:100%;aspect-ratio:3/1;max-height:200px;object-fit:cover;display:block;margin:0 0 16px;
         border-radius:var(--dsw-radius-xl,14px);border:1px solid var(--dsw-alias-settings-card-stroke,#8884);box-sizing:border-box}
       .wp-settings .wp-parts {display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
       .wp-settings .wp-parts button {border-radius:999px;padding:4px 12px}
@@ -40,8 +40,6 @@ window.__ModuleLoader__.load({
         border-color:var(--dsw-alias-button-primary-fill,#3467cf);font-weight:600}
       .wp-parts button::before {content:'✓';visibility:hidden;margin-right:5px}
       .wp-parts [aria-pressed=true]::before {visibility:visible}
-      .wp-settings-heading h2 {margin:0;font-size:18px;line-height:26px;font-weight:650}
-      [data-plugin-config] .wp-settings-heading {display:none}
       .wp-settings section {padding:16px;margin-bottom:16px;border-radius:var(--dsw-radius-xl,14px);
         border:1px solid var(--dsw-alias-settings-card-stroke,#8884);background:var(--dsw-alias-settings-card-fill)}
       .wp-settings .wp-row {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
@@ -65,7 +63,6 @@ window.__ModuleLoader__.load({
       .wp-settings code,.wp-settings pre {font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap;user-select:text}
       .wp-settings pre {padding:10px 12px;margin:10px 0;background:#8881;border-radius:8px}
       .wp-settings .wp-note {color:var(--dsw-alias-label-secondary);font-size:12px;margin:5px 0}
-      .wp-settings-heading p,.wp-settings-heading p.wp-note {margin:4px 0 0}
       .wp-settings .wp-ok {color:light-dark(#08775b,#65cfb4)}
       .wp-settings .wp-success {background:light-dark(#e3f6ec,#133e33);border-radius:20px;
         padding:2px 9px;font-size:12px;font-weight:600}
@@ -285,19 +282,18 @@ window.__ModuleLoader__.load({
           },
           tr(feedback.text, feedback.en),
         )
-      const heading = h('header', { className: 'wp-settings-heading' },
-        h('h2', null, tr('大肥鱼码头', 'WhalePort')),
-        h('p', { className: 'wp-note' }, tr(
-          '大肥鱼码头开张了！让其他 AI 助手和本机脚本通过 CLI、MCP 或 HTTP API 随时找大肥鱼干活。',
-          'WhalePort is open for business! Let AI assistants and local scripts hand off tasks to DSH anytime via CLI, MCP, or HTTP API.')),
-        !bannerFailed && h('img', { className: 'wp-banner', src: '/api/whaleport/banner', alt: '',
-          onError: () => setBannerFailed(true) }))
+      const banner = !bannerFailed && h('img', {
+        className: 'wp-banner',
+        src: '/api/whaleport/banner',
+        alt: '',
+        onError: () => setBannerFailed(true),
+      })
       if (!data)
         return h(
           'div',
           { className: 'wp-settings' },
           h('style', null, css),
-          heading,
+          banner,
           busy ? tr('读取设置中…', 'Loading settings…') : refresh,
           message,
         )
@@ -539,7 +535,7 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'wp-settings' },
         h('style', null, css),
-        heading,
+        banner,
         h(
           'section',
           null,
@@ -679,31 +675,10 @@ window.__ModuleLoader__.load({
         ctx.on('locale/change', ({ active }) => {
           for (const update of listeners) update(isChinese(active))
         })
-        ctx.slots.inject('settings.section', () =>
+        ctx.slots.inject('plugins.bundle.config', () =>
           ctx.slots.register(
-            {
-              name: 'settings.section',
-              id: 'dsh-whaleport-settings',
-              order: 41,
-              label: () => (documentChinese() ? '大肥鱼码头' : 'WhalePort'),
-            },
-            () => h(Settings),
-          ),
-        )
-        ctx.slots.inject('settings.section.icon', () =>
-          ctx.slots.register(
-            {
-              name: 'settings.section.icon',
-              id: 'dsh-whaleport-settings',
-            },
-            ({ size = 16 } = {}) =>
-              h('svg', {
-                width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-                strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
-              },
-                h('circle', { cx: 12, cy: 5, r: 3 }),
-                h('path', { d: 'M12 8v13M8 11h8M3 14c0 4 5 7 9 7s9-3 9-7M3 17v-3h3m12 0h3v3' }),
-              ),
+            { name: 'plugins.bundle.config', key: PACKAGE_NAME },
+            (ownerProps = {}) => (ownerProps?.view === 'summary' ? null : h(Settings, ownerProps)),
           ),
         )
       },
