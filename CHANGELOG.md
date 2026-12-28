@@ -4,6 +4,16 @@
 
 本文件记录 `@yulaiz/dsh-whaleport`（大肥鱼码头）各版本的用户可见变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.2] - 2026-12-28
+
+### 简体中文
+
+- 支持 DSH 0.4.0-rc.1 起的 0.4 系列，保留 0.3 支持。修复了 DSH 0.4 下 `workspaces` 缺少路径、`dispatch` 无法匹配工作区的问题。多个工作区共享主目录时仍会拒绝派发。
+
+### English
+
+- Added support for DSH 0.4 starting with 0.4.0-rc.1 while retaining 0.3 support. On DSH 0.4, `workspaces` now returns the main directory of each workspace’s default environment, so `dispatch` can match the intended workspace. Dispatch still rejects ambiguous matches.
+
 ## [0.2.1] - 2026-12-25
 
 ### 简体中文

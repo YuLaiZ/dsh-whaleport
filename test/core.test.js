@@ -1,10 +1,36 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { host, selection, task, titleHost } from './host.js'
+import { environmentHost, host, selection, task, titleHost } from './host.js'
 import { answerOf } from '../src/gate.js'
 import { tools, validate } from '../src/tools.js'
 import { operations } from '../src/core.js'
 const id = { sessionId: 's' }
+test('DSH 0.3 保留工作区 path 并按原工作区派发', async () => {
+  const api = operations(host().ctx)
+  assert.equal(api.workspaces()[0].path, task.cwd)
+  assert.equal((await api.dispatch(task)).sessionId, 's')
+})
+test('DSH 0.4 列出默认环境主目录并用匹配的工作区 ID 创建会话', async () => {
+  const h = environmentHost(['/', task.cwd])
+  const created = []
+  h.ctx.sessionController.create = request => {
+    created.push(request)
+    return { sessionId: 's' }
+  }
+  const api = operations(h.ctx)
+  assert.deepEqual(api.workspaces()[1], { id: 'w1', title: 'Project 1', path: task.cwd })
+  assert.equal((await api.dispatch(task)).status, 'accepted')
+  assert.deepEqual(created, [{ workspaceId: 'w1' }])
+  assert.equal(h.prompts.length, 1)
+})
+test('DSH 0.4 多个工作区共享主目录时拒绝派发，不创建会话', async () => {
+  const h = environmentHost([task.cwd, task.cwd])
+  const api = operations(h.ctx)
+  h.ctx.sessionController.create = () => assert.fail('不应创建会话')
+  assert.deepEqual(api.workspaces().map(w => w.path), [task.cwd, task.cwd])
+  await assert.rejects(api.dispatch(task), /exactly one DSH workspace/)
+  assert.equal(h.prompts.length, 0)
+})
 test('新建与续用只更改会话模型，并保留原文', async () => {
   const h = host(),
     api = operations(h.ctx)

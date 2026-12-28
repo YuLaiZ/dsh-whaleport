@@ -419,7 +419,13 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
     return result
   }
   const submitting = new Set()
-  const workspaces = () => workspaceRegistry.list().map(({ id, path, title }) => ({ id, path, title }))
+  const workspaces = () => workspaceRegistry.list().map((workspace) => ({
+    id: workspace.id,
+    path: workspace.defaultEnvironmentId === undefined
+      ? workspace.path
+      : workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId),
+    title: workspace.title,
+  }))
 
   const requireRoot = ({ origin }) => {
     if (origin === 'side' || origin === 'subagent') throw Error('Only top-level sessions are supported.')

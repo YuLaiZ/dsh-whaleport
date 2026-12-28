@@ -80,6 +80,17 @@ export function host() {
   return { ctx, agent, events, childEvents, add, finish, state, prompts, children, jobs, pending, items, cancels, interrupts }
 }
 
+export function environmentHost(directories) {
+  const h = host()
+  const workspaces = directories.map((_, i) => ({
+    id: 'w' + i, title: 'Project ' + i, defaultEnvironmentId: 'env' + i, sessionIds: [],
+  }))
+  const roots = new Map(workspaces.map((w, i) => [w.defaultEnvironmentId, directories[i]]))
+  h.ctx.workspaceRegistry.list = () => workspaces
+  h.ctx.workspaceRegistry.environments = { mainDirectory: id => roots.get(id) }
+  return h
+}
+
 export function titleHost() {
   const h = host()
   const listeners = new Map()

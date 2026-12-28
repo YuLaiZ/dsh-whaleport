@@ -59,7 +59,9 @@ flowchart TB
 
 ## Compatibility and verification
 
-The plugin requires Node.js ≥22.15.0 and supports DSH `>=0.3.0-rc.1 <0.4.0-0`. When upgrading DSH, check injected services, model resolution, session events, subagent slots, persisted workflow events, settings UI loading, and discovery and launch of the bundled Node.js.
+The plugin requires Node.js ≥22.15.0 and supports DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`. The workspace root comes from `Workspace.path` on DSH 0.3 and from the default environment’s main directory on DSH 0.4. Dispatch requires exactly one matching workspace.
+
+When upgrading DSH, check injected services, model resolution, session events, subagent slots, persisted workflow events, settings UI loading, and discovery and launch of the bundled Node.js.
 
 Tests use a simulated host and jsdom to check the plugin. CLI and MCP tests use real loopback connections and subprocesses. The package script writes a tgz to `dist/`, installs offline with a temporary HOME and empty cache, and checks guides, assets, repeated installation, and a simulated upgrade.
 
