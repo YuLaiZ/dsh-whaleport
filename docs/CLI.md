@@ -73,7 +73,7 @@ whaleport workspaces
 whaleport models [--provider ID]
 whaleport permissions [SESSION]
 whaleport sessions [--cwd DIR] [--query TEXT] [--limit N]
-whaleport dispatch --model PROVIDER/MODEL [--cwd DIR] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
+whaleport dispatch --model PROVIDER/MODEL [--cwd DIR | --workspace-id ID] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
 whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--steer] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
 whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--model PROVIDER/MODEL] [--effort LEVEL]
 whaleport stop SESSION [--agent CHILD_ID]
@@ -105,7 +105,15 @@ whaleport mcp [--profile NAME]
 
 #### `workspaces`
 
-无参数。返回已登记的 DSH 工作区数组（含 `id`、`path` 及可选 `title`）。
+无参数。返回已登记的 DSH 工作区数组，每项含：
+
+| 字段 | 说明 |
+| --- | --- |
+| `workspaceId` | 工作区 ID（原 `id`）。 |
+| `workspaceTitle` | 工作区标题（原 `title`）。 |
+| `workspacePath` | 工作区主目录物理路径（原 `path`）。 |
+| `workspaceAdditionalDirectories` | 附加目录字符串数组；仅在 DSH 0.4（宿主提供 `defaultEnvironmentId` 与 `environments.get`）时始终返回，无附加目录时为 `[]`，已剔除主目录并按首次出现去重；DSH 0.3 下省略。 |
+| `sessionCount` | 未归档会话数量（排除 `archivedSessionIds`）。 |
 
 #### `models`
 
@@ -133,12 +141,15 @@ whaleport mcp [--profile NAME]
 
 #### `dispatch`
 
-新建独立顶层会话并异步提交任务，回执附带实际接收请求的实例 `profile`（以及 `interactionMode`、`autoHandoff`、`permission`）。重开原会话时按 `profile` + `sessionId` 查 `status`。
+新建独立顶层会话并异步提交任务，回执附带实际接收请求的实例 `profile`（以及 `interactionMode`、`autoHandoff`、`permission`）和本次派发命中的 `workspaceId`。重开原会话时按 `profile` + `sessionId` 查 `status`。
+
+`--cwd` 与 `--workspace-id` 互斥。两者都省略时，CLI 默认使用当前目录作为 `--cwd`；仅传 `--workspace-id` 时不会自动填充 `cwd`；同时传入两个参数会报错 `Specify exactly one of cwd and workspaceId.`。
 
 | 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
 | `--model PROVIDER/MODEL` | 是 | 非空字符串 | — | 须使用 `models` 返回的完整 `provider/model` 路由。 |
-| `--cwd DIR` | 否 | 路径字符串 | 当前目录 | 相对路径转为绝对路径，须恰好匹配已登记的工作区根目录（不会自动向上查找父目录）。建议与调用方当前工作区保持一致，不要擅自上浮到公共父目录工作区。 |
+| `--cwd DIR` | 二选一 | 路径字符串 | 未传 `--workspace-id` 时为当前目录 | 相对路径转为绝对路径并解析为物理路径。恰好 1 个工作区以该物理路径为主目录（`main-exact` 主目录精确匹配）时直接派发，即使存在父级工作区也不干扰；否则拒绝派发且不创建会话，按 `main-exact` → `additional-exact`（附加目录精确匹配）→ `main-ancestor`（主目录祖先）→ `additional-ancestor`（附加目录祖先）四层优先级全量召回候选（祖先按路径由近到远，同级按注册表顺序，同一工作区去重取最高优先级），错误中附 `workspaces` 候选，请从中选出正确工作区后改用 `--workspace-id` 重试。均未命中（0 个工作区覆盖该路径）或路径非绝对/不存在时，报错不附带候选。建议与调用方当前工作区保持一致，不要擅自上浮到公共父目录工作区。 |
+| `--workspace-id ID` | 二选一 | 非空字符串 | — | 直接使用 `workspaces` 返回的精确工作区 ID，与 `--cwd` 互斥；ID 不存在时报 `Unknown DSH workspaceId.`。 |
 | `--effort ID` | 否 | 非空字符串 | 模型默认值 | 须为 `--model` 支持的推理强度。 |
 | `--permission PRESET` | 否 | `permissions` 的 `options[].value` | 宿主默认 | 不能写入 `custom`。只读评审建议显式传 `read-only`。 |
 | `--title TEXT` | 否 | 非空字符串 | 自动摘要 | 固定标题并关闭自动摘要，含前缀最多 80 个 UTF-8 字节；回执含 `title`、`titleTruncated`。 |
@@ -300,7 +311,7 @@ whaleport stop "$sid"
 | 退出码 | 含义与处理建议 |
 | --- | --- |
 | `0` | 调用成功且无待处理异常（如 `accepted`，或 `runtimeErrors` 为空的 `running`、`completed`）。仍需读取返回 JSON 中的 `status`。 |
-| `1` | 参数错误、服务未启动或连接失败，请查看 `stderr`。若提交期间断连，先去 DSH 核实任务是否已创建。 |
+| `1` | 参数错误、服务未启动或连接失败，请查看 `stderr`。若提交期间断连，先去 DSH 核实任务是否已创建。`dispatch` 工作区匹配被拒时，`stderr` 第一行输出 `whaleport: <错误>`，有候选时第二行输出紧凑 JSON 候选数组 `[...]`，按候选的 `workspaceId`、`match`、`matchedDirectory`、`sessionCount` 选出正确工作区后用 `--workspace-id` 重试。 |
 | `2` | `status`、`result`、`wait`、`--wait`（以及 `stop`、`configure` 返回的快照）的 JSON 中 `status` 为 `failed`、`unknown`、`timeout` 或 `input-required`，或 `runtimeErrors` 非空（不论 `status` 为何，例如根回合 `completed` 但子代理失败）时，从 `stdout` 读取 `status` 与错误字段按需处理。 |
 
 ## 安装路径与平台说明

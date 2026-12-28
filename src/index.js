@@ -107,7 +107,7 @@ export function service(api, logger = console, options = {}) {
       validate(name, body)
       json(res, 200, await call(name, body))
     } catch (e) {
-      json(res, 400, { error: e.message })
+      json(res, 400, { error: e.message, ...(Array.isArray(e.workspaces) ? { workspaces: e.workspaces } : {}) })
     }
   }
   async function start(port, initializing) {

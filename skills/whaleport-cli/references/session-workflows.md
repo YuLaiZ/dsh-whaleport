@@ -2,7 +2,7 @@
 
 ## Delegate an independent review
 
-Confirm the workspace root, model, effort, permitted actions, expected output, and who approves. Keep any read-only restrictions in the task itself. Start a new top-level session once.
+Confirm the workspace root, model, effort, permitted actions, expected output, and who approves. Dispatch from the caller’s current workspace; when dispatch is rejected with candidate workspaces, pick the matching one by `workspaceId` and retry with `--workspace-id` instead of falling back to a shared parent workspace. Keep any read-only restrictions in the task itself. Start a new top-level session once.
 
 ```sh
 whaleport dispatch --cwd "$PWD" --model zai-coding-cn/glm-5.4 --effort max --permission read-only --title "Project review" <<'TASK'

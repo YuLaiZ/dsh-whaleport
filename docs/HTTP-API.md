@@ -82,11 +82,11 @@ print(call("models"))
 
 | 操作 | 请求字段 | 返回值说明 |
 | --- | --- | --- |
-| `workspaces` | `{}` | 工作区数组，含 `id`、`path` 及宿主提供的 `title` |
+| `workspaces` | `{}` | 工作区数组，每项含 `workspaceId`、`workspaceTitle`、`workspacePath`、DSH 0.4 下的 `workspaceAdditionalDirectories` 与 `sessionCount` |
 | `models` | `[provider]` | 按 `provider` 分组的数组；每组含 `models` 或 `error`，每个模型含 `model`、`efforts` 及可选 `defaultEffort` |
 | `permissions` | `[sessionId]` | 预设目录与可选的会话权限 |
 | `sessions` | `[cwd], [query], [limit]` | 按最近活动排列的顶层会话轻量摘要，不激活冷会话 |
-| `dispatch` | `cwd, model, prompt, [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | 新建独立顶层会话并返回接收回执 |
+| `dispatch` | `cwd` 或 `workspaceId`（二选一）, `model, prompt, [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | 新建独立顶层会话并返回接收回执（含命中的 `workspaceId`）；工作区匹配被拒时不创建会话并按优先级返回候选 |
 | `resume` | `sessionId, prompt, [model], [effort], [permission], [title], [client], [interactionMode], [autoHandoff], [mode]` | 向空闲、未归档的顶层会话追加消息，或用 `mode: steer` 向运行中会话插队纠偏 |
 | `configure` | `sessionId`, `permission` / `interactionMode` / `autoHandoff` / `model` / `effort` 至少一项 | 运行态改配置后的生效值（含会话已记录的 `selection`）与最新快照 |
 | `stop` | `sessionId, [agentId]` | 取消回执（`accepted` / `alreadyIdle` / 可选 `stoppedChildren`）与最新快照 |
@@ -97,7 +97,7 @@ print(call("models"))
 | `respond` | `sessionId`, `interactionId` / `callId`, 一种动作 | 结算或转交回执 |
 
 **参数约束**：
-- **`cwd`**：必须是绝对路径，且恰好匹配一个已登记的工作区根目录。
+- **`cwd` 与 `workspaceId`**：`dispatch` 二选一且互斥，同时传或都缺省均返回 HTTP 400 `Specify exactly one of cwd and workspaceId.`。按 `cwd` 派发时必须是绝对路径且真实存在的目录，并解析为物理路径：恰好 1 个工作区以该物理路径为主目录（`main-exact` 主目录精确匹配）时直接派发，即使存在父级工作区也不干扰；否则拒绝派发且不创建会话，按 `main-exact` → `additional-exact`（附加目录精确匹配）→ `main-ancestor`（主目录祖先）→ `additional-ancestor`（附加目录祖先）四层优先级全量召回候选工作区（祖先按路径由近到远，同级按注册表顺序，同一工作区去重取最高优先级），错误响应附带 `workspaces` 候选，请从中选出正确工作区后改传 `workspaceId` 重试；均未命中（0 个工作区覆盖该路径）或路径非绝对/不存在时报错不附带候选。按 `workspaceId` 派发时必须是 `workspaces` 返回的精确 ID，不存在时返回 `Unknown DSH workspaceId.`。建议与调用方当前工作区保持一致，不要擅自上浮到公共父目录工作区。
 - **`model` 与 `effort`**：`model` 须使用 `models` 返回的完整 `provider/model` 路径；在 `dispatch` 与 `resume` 中传 `effort` 时必须同时传 `model`。`dispatch` 省略 `effort` 时会按模型默认值校验；`resume` 两者都省略时则沿用当前会话的选择。`configure` 可单独传 `effort` 以沿用会话当前模型（会话尚无模型记录时返回 HTTP 400），仅传 `model` 时回落至该模型默认强度。
 - **发送前核验**：码头会在派发前核对宿主模型目录、解析后的配置与会话当前选择，任意一项无法确认都会直接报错拒绝发送（注：本机无法预知上游模型供应商内部路由故障）。
 - **`autoHandoff`**：布尔值，控制 `whaleport` 模式下无人领取的交互是否在 60 秒后自动转交当前实例的 DSH 界面。新建默认 `true`；`resume` 与 `configure` 省略时保留旧值，显式传入则覆盖。`desktop` 模式无需计时。
@@ -136,7 +136,8 @@ print(call("models"))
 
 | 字段 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `cwd` | 是 | 非空字符串 | — | 绝对路径，须恰好匹配一个已登记的工作区根目录；建议与调用方当前工作区保持一致，不要擅自上浮到公共父目录工作区。 |
+| `cwd` | 二选一 | 非空字符串 | — | 绝对路径且真实存在，解析为物理路径后按 `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` 四层优先级匹配（恰好 1 个 `main-exact` 直接派发，否则拒绝并附 `workspaces` 候选）；与 `workspaceId` 互斥。建议与调用方当前工作区保持一致，不要擅自上浮到公共父目录工作区。 |
+| `workspaceId` | 二选一 | 非空字符串 | — | `workspaces` 返回的精确工作区 ID，与 `cwd` 互斥；不存在时返回 `Unknown DSH workspaceId.`。 |
 | `model` | 是 | 非空字符串 | — | `models` 返回的完整 `provider/model` 路由。 |
 | `prompt` | 是 | 非空字符串 | — | 完整任务文本，保留换行与约束。 |
 | `effort` | 否 | 非空字符串 | 模型默认值 | 须为 `model` 支持的推理强度。 |
@@ -400,6 +401,7 @@ WhalePort 持有的工具审批：
   "permission": "read-only",
   "interactionMode": "whaleport",
   "autoHandoff": true,
+  "workspaceId": "workspace-example",
   "profile": "desktop"
 }
 ```
@@ -452,6 +454,7 @@ WhalePort 持有的工具审批：
 | `interactionMode` | 可选，当前交互归属（`"whaleport"` 或 `"desktop"`）。 |
 | `autoHandoff` | 可选，当前 60 秒自动转交开关。 |
 | `title` / `titleTruncated` | 可选，仅显式传 `title` 时返回；`titleTruncated` 表示宿主返回值与带前缀请求不同。 |
+| `workspaceId` | 可选，仅 `dispatch` 成功时返回，本次派发命中的工作区 ID。 |
 | `mode` | 可选，仅 `resume` 传 `mode: "steer"` 时返回 `"steer"`。 |
 | `profile` | 可选，实际接收请求的实例名（如 `"desktop"` / `"web"`）。 |
 
@@ -528,7 +531,7 @@ HTTP 返回 `200` 时仍需检查 JSON 中的业务 `status` 或模型分组的 
 
 | HTTP 状态码 / 现象 | 常见原因与处理方式 |
 | --- | --- |
-| `400` | 操作名有误、参数校验失败、请求体超过 1 MiB、会话不可用或宿主报错。若 `dispatch` 新建会话后选模或投递失败，DSH 可能留下空会话，先按错误信息中的会话 ID 核实后再决定是否重试。 |
+| `400` | 操作名有误、参数校验失败、请求体超过 1 MiB、会话不可用或宿主报错。`dispatch` 工作区匹配被拒时返回 `{"error":"…","workspaces":[...]}`，候选按 `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` 排序，每条含 `workspaceId`、`workspaceTitle`、`workspacePath`、`workspaceAdditionalDirectories`（DSH 0.4 始终含，DSH 0.3 省略）、`match`、`matchedDirectory`（始终返回）与 `sessionCount`；无候选或路径非法时仅返回 `{"error":"…"}`。若 `dispatch` 新建会话后选模或投递失败，DSH 可能留下空会话，先按错误信息中的会话 ID 核实后再决定是否重试。 |
 | `401` | 访问令牌无效或已在设置页重新生成，请重新读取最新令牌。 |
 | `403` | `Host` 不是精确的 `127.0.0.1:端口`，或请求携带了 `Origin` 头（不支持浏览器请求）。 |
 | `405` | 请求方法不是 `POST`。 |

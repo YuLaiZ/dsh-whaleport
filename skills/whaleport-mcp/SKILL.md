@@ -11,7 +11,7 @@ Settings pins MCP stdio to the current instance. Without `--profile`, stdio sele
 
 ## Before sending
 
-**Match the caller's workspace.** Always set `cwd` to the registered DSH workspace matching the caller agent's current workspace/project directory, unless the user explicitly names another target project. Never move up to a shared parent workspace (such as `IdeaProjects`) just to read reference repositories, docs, or avoid cross-directory approvals. If the current workspace is not registered in DSH, tell the user and ask them to add it or confirm an alternative instead of silently falling back to a parent directory.
+**Match the caller's workspace.** Dispatch with `cwd` set to the caller agent's current workspace/project directory, unless the user explicitly names another target project. When exactly one workspace uses that physical path as its main directory (`main-exact`), dispatch proceeds directly. When dispatch is rejected because several workspaces share that main directory or none uses the path as its main directory, no session is created: check the `isError` error JSON for `workspaces` candidates (ranked `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor`, each with `matchedDirectory` and `sessionCount`), pick the correct one, and retry with `workspaceId`. Never move up to a shared parent workspace (such as `IdeaProjects`) just to read reference repositories, docs, or avoid cross-directory approvals, and never silently fall back to one. If no candidate covers the current workspace, tell the user and ask them to add it or confirm an alternative instead of silently falling back to a parent directory.
 
 **Judge permissions in three steps.** Paths outside the workspace, `/tmp`, Docker, local services, system commands, isolated cross-directory environments and global installs are clues that trigger an evaluation, not proof that `danger-full-access` is needed. Check `permissions` and the target workspace, then: ① if the current preset covers the task, dispatch with the lowest sufficient preset (`read-only` for analysis, review, troubleshooting, lookup and unspecified cases; `workspace-write` only for explicitly authorized workspace edits or write-producing builds and tests); ② if extra approvals may be needed and each can be approved item by item, keep the lowest preset and name who approves, without promising an unattended run; ③ if the task clearly exceeds the preset or must run unattended, use the higher preset only under the user's explicit written authorization, otherwise list the restricted actions and ask first. Stop if the required preset is unavailable. Never silently downgrade and send anyway.
 
@@ -41,7 +41,7 @@ For tool approvals verify `toolName` and `toolArgumentsPreview` against the actu
 
 Use the tools registered under `whaleport` in the current client. The client may prefix their names. Both transports expose the same thirteen tools. The MCP client does not need the CLI to be installed.
 
-1. Call `workspaces` with `{}` and select the registered root for the requested project.
+1. Call `workspaces` with `{}` and select the registered root (or its exact `workspaceId`) for the requested project.
 2. Call `models` with `{}` (or a filter such as `{"provider":"zai-coding-cn"}`) and `permissions` with `{}`. Verify the exact route, supported effort, and permission preset. Stop if any requested value is unavailable.
 3. Call `dispatch` once with the verified values. Replace the example path and route before use.
 
@@ -56,7 +56,7 @@ Use the tools registered under `whaleport` in the current client. The client may
 }
 ```
 
-4. Check `isError`. On success, read the JSON in the text content and keep `sessionId` and `profile`. Substitute the ID for `SESSION` below.
+4. Check `isError`. On success, read the JSON in the text content and keep `sessionId`, `workspaceId` and `profile`. Substitute the ID for `SESSION` below.
 
 | Tool | Arguments | Purpose |
 | --- | --- | --- |

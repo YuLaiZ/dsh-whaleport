@@ -15,7 +15,9 @@ function server(call) {
       const value = await call(params.name, args, signal)
       return { content: [{ type: 'text', text: JSON.stringify(value) }] }
     } catch (e) {
-      return { isError: true, content: [{ type: 'text', text: e.message }] }
+      return Array.isArray(e.workspaces)
+        ? { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: e.message, workspaces: e.workspaces }) }] }
+        : { isError: true, content: [{ type: 'text', text: e.message }] }
     }
   })
   return service

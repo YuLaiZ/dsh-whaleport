@@ -31,7 +31,8 @@ const fields = {
   permission: 'Session permission preset from permissions. Never use custom.',
   title: 'Explicit session title. Pins the title and disables automatic summaries. Limited to 80 UTF-8 bytes including the prefix.',
   client: 'Short caller name for client-based title prefixes.',
-  cwd: 'Absolute path to a registered DSH workspace root.',
+  cwd: 'Absolute existing directory path. Dispatches directly only when it matches exactly one workspace main directory; otherwise fails with ranked matching workspaces to retry with workspaceId. Mutually exclusive with workspaceId.',
+  workspaceId: 'Exact DSH workspace ID returned by workspaces or a dispatch workspace mismatch error. Use instead of cwd.',
   query: 'Case-insensitive substring to match session titles.',
   limit: 'Maximum number of sessions to return (default 20).',
   model: 'Exact provider/model route returned by models.',
@@ -55,15 +56,18 @@ const overrides = {
   stop: {
     agentId: { description: 'Optional subagent session ID in this session tree to interrupt without stopping the root turn or sibling subagents.' },
   },
+  sessions: {
+    cwd: { description: 'Absolute workspace path used to filter sessions.' },
+  },
 }
 const definitions = {
   models: ['List DSH model routes and supported reasoning efforts.', [], ['provider']],
-  workspaces: ['List registered DSH workspaces and their root paths.', []],
+  workspaces: ['List registered DSH workspaces with IDs, main paths, additional directories (DSH 0.4), and unarchived session counts.', []],
   permissions: ['List available permission presets and optionally inspect a session.', [], ['sessionId']],
   dispatch: [
     'Create a top-level session and submit a task asynchronously. Save the returned sessionId.',
-    ['cwd', 'model', 'prompt'],
-    ['effort', 'permission', 'title', 'client', 'interactionMode', 'autoHandoff'],
+    ['model', 'prompt'],
+    ['cwd', 'workspaceId', 'effort', 'permission', 'title', 'client', 'interactionMode', 'autoHandoff'],
   ],
   resume: [
     'Send a new instruction to an idle session, or steer a running session with mode: steer. Keeps its model by default. Use wait after a timeout.',
@@ -147,6 +151,8 @@ export function validate(name, args) {
   check(schema, args, name)
   if (name === 'configure' && ['permission', 'interactionMode', 'autoHandoff', 'model', 'effort'].every((key) => args[key] === undefined))
     throw Error('Specify at least one of permission, interactionMode, autoHandoff, model and effort.')
+  if (name === 'dispatch' && Boolean(args.cwd) === Boolean(args.workspaceId))
+    throw Error('Specify exactly one of cwd and workspaceId.')
   if (name !== 'respond') return
   if (!!args.interactionId === !!args.callId) throw Error('Specify exactly one of interactionId and callId.')
   const actions = [args.decision, args.answers, args.selected || args.custom, args.approve, args.cancel, args.handoffToDesktop]

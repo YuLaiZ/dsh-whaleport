@@ -11,7 +11,7 @@
 
 ## Session issues
 
-- **Workspace missing or ambiguous.** Compare the caller agent's current workspace directory to `workspaces`. Use the matching registered root and do not silently fall back to a shared parent workspace (such as `IdeaProjects`). Ask the user to add the workspace or confirm an alternative if the intended project is not registered or cannot be identified.
+- **Workspace missing or ambiguous.** Compare the caller agent's current workspace directory to `workspaces`. When dispatch is rejected, read the `workspaces` candidates in the error (`workspaceId`, `workspacePath`, `workspaceAdditionalDirectories`, `match`, `matchedDirectory`, `sessionCount`) and retry with `workspaceId`; never silently fall back to a shared parent workspace (such as `IdeaProjects`). If no candidate covers the intended project, ask the user to add the workspace or confirm an alternative.
 - **Model unavailable or effort rejected.** Refresh `models` and check the exact provider, model, and supported effort IDs. Report any mismatch. Do not silently change the selection.
 - **Busy session.** Check pending input and wait for the current task before sending more work.
 - **Archived or unsupported session.** Ask the user to restore an archived session in DSH if needed. Use a top-level conversation ID. Side conversations and subagent IDs cannot receive these calls, including `stop` and `configure`.

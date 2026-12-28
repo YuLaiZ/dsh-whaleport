@@ -82,11 +82,11 @@ Brackets mark optional fields. Strings must be nonblank. `timeoutMs` and `limit`
 
 | Operation | Request fields | Response |
 | --- | --- | --- |
-| `workspaces` | `{}` | Array of workspaces with `id`, `path`, and `title` when available |
+| `workspaces` | `{}` | Array of workspaces, each with `workspaceId`, `workspaceTitle`, `workspacePath`, plus `workspaceAdditionalDirectories` and `sessionCount` on DSH 0.4 |
 | `models` | `[provider]` | Array grouped by `provider`; each group has `models` or `error`, and each model has `model`, `efforts`, and optional `defaultEffort` |
 | `permissions` | `[sessionId]` | Preset catalog and optional session permissions |
 | `sessions` | `[cwd], [query], [limit]` | Light summaries of top-level sessions by recent activity, without activating cold ones |
-| `dispatch` | `cwd, model, prompt, [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | Create a new top-level session and return a receipt |
+| `dispatch` | `cwd` or `workspaceId` (exactly one), `model, prompt, [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | Create a new top-level session and return a receipt (including the matched `workspaceId`); a rejected workspace match creates no session and returns ranked candidates |
 | `resume` | `sessionId, prompt, [model], [effort], [permission], [title], [client], [interactionMode], [autoHandoff], [mode]` | Append a message to an idle top-level session, or steer a running session with `mode: steer` |
 | `configure` | `sessionId`, at least one of `permission` / `interactionMode` / `autoHandoff` / `model` / `effort` | Applied values (including the recorded `selection`) and the latest snapshot |
 | `stop` | `sessionId, [agentId]` | Cancel receipt (`accepted` / `alreadyIdle` / optional `stoppedChildren`) and the latest snapshot |
@@ -97,7 +97,7 @@ Brackets mark optional fields. Strings must be nonblank. `timeoutMs` and `limit`
 | `respond` | `sessionId`, `interactionId` / `callId`, one action | Settlement or handoff receipt |
 
 **Parameter rules**:
-- **`cwd`**: Must be an absolute path matching exactly one registered workspace root.
+- **`cwd` and `workspaceId`**: `dispatch` takes exactly one; passing both or neither returns HTTP 400 `Specify exactly one of cwd and workspaceId.`. For `cwd` dispatch, the path must be absolute and exist, and resolves to its physical path: when exactly one workspace uses that path as its main directory (`main-exact`), dispatch proceeds directly, even if a parent workspace exists. Otherwise dispatch is rejected without creating a session, and candidate workspaces are recalled in full by four-tier priority: `main-exact` → `additional-exact` (exact additional directory) → `main-ancestor` (main-directory ancestor) → `additional-ancestor` (additional-directory ancestor); ancestors sort nearest first, peers keep registry order, and each workspace keeps only its highest-ranked hit. The error response carries `workspaces` candidates—pick the right one and retry with `workspaceId`; when nothing covers the path (0 workspaces) or the path is not an absolute existing directory, the error carries no candidates. For `workspaceId` dispatch, use an exact ID returned by `workspaces`; an unknown ID returns `Unknown DSH workspaceId.`.
 - **`model` and `effort`**: `model` must use the full `provider/model` route from `models`. On `dispatch` and `resume`, supplying `effort` requires `model`. Omitting `effort` on `dispatch` validates against the model's default; omitting both on `resume` validates and keeps the session's current selection. On `configure`, `effort` alone keeps the session's current model (HTTP 400 when none is recorded) and `model` alone falls back to that model's default effort.
 - **Pre-flight checks**: WhalePort verifies the host catalog, resolved configuration, and session selection before dispatching, failing fast if anything cannot be confirmed (though upstream provider routing issues cannot be checked locally).
 - **`autoHandoff`**: Boolean. Controls whether an unclaimed interaction in `whaleport` mode hands off to the DSH interface for this instance after 60 seconds. New sessions default to `true`; `resume` and `configure` keep the old value when omitted and override it when passed. `desktop` mode needs no timer.
@@ -136,7 +136,8 @@ All request bodies reject extra fields (`additionalProperties: false`); string f
 
 | Field | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
-| `cwd` | Yes | Non-empty string | — | Absolute path matching exactly one registered workspace root. Match the caller's current workspace rather than falling back to a shared parent workspace. |
+| `cwd` | One of two | Non-empty string | — | Absolute, existing path; resolved to its physical path and matched by `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` priority (exactly one `main-exact` dispatches directly; otherwise rejected with `workspaces` candidates); exclusive with `workspaceId`. Match the caller’s current workspace rather than falling back to a shared parent workspace. |
+| `workspaceId` | One of two | Non-empty string | — | Exact workspace ID from `workspaces`, exclusive with `cwd`; an unknown ID returns `Unknown DSH workspaceId.`. |
 | `model` | Yes | Non-empty string | — | Exact `provider/model` route from `models`. |
 | `prompt` | Yes | Non-empty string | — | Full task text including line breaks and constraints. |
 | `effort` | No | Non-empty string | Model default | Effort ID supported by `model`. |
@@ -400,6 +401,7 @@ Below is a sample receipt with shortened IDs (`accepted` means the host received
   "permission": "read-only",
   "interactionMode": "whaleport",
   "autoHandoff": true,
+  "workspaceId": "workspace-example",
   "profile": "desktop"
 }
 ```
@@ -452,6 +454,7 @@ The two 429 examples are a temporary rate limit (`providerRetryAfterMs` present,
 | `interactionMode` | Optional interaction route (`"whaleport"` or `"desktop"`). |
 | `autoHandoff` | Optional 60-second auto-handoff switch. |
 | `title` / `titleTruncated` | Optional, present for explicit `title`; `titleTruncated` is `true` if the host value differs from the prefixed request. |
+| `workspaceId` | Optional, returned on successful `dispatch` only: the workspace ID used for this dispatch. |
 | `mode` | Optional; `"steer"` only when `resume` was called with `mode: "steer"`. |
 | `profile` | Optional instance name that took the request (e.g. `"desktop"` or `"web"`). |
 
@@ -528,7 +531,7 @@ Even on HTTP `200`, check the returned `status` or provider-level `error` field.
 
 | Status / Symptom | Cause and resolution |
 | --- | --- |
-| `400` | Unknown operation, invalid arguments, body over 1 MiB, invalid session state, or host error. If `dispatch` fails during model selection or delivery after creating a session, DSH may keep an empty session—check the session ID in the error before retrying. |
+| `400` | Unknown operation, invalid arguments, body over 1 MiB, invalid session state, or host error. When a `dispatch` workspace match is rejected, the response is `{"error":"…","workspaces":[...]}`; candidates are ordered `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor`, and each carries `workspaceId`, `workspaceTitle`, `workspacePath`, `workspaceAdditionalDirectories` (always present on DSH 0.4, omitted on DSH 0.3), `match`, `matchedDirectory` (always present), and `sessionCount`; with no candidates or an invalid path only `{"error":"…"}` is returned. If `dispatch` fails during model selection or delivery after creating a session, DSH may keep an empty session—check the session ID in the error before retrying. |
 | `401` | Token is invalid or was regenerated in Settings. Reload the current token. |
 | `403` | `Host` header is not the exact `127.0.0.1:<port>`, or an `Origin` header was sent (browser requests are blocked). |
 | `405` | Request did not use `POST`. |

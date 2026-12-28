@@ -104,7 +104,7 @@
 | `models` | 列出模型路由与支持的推理强度 | 无 | `provider` |
 | `permissions` | 列出权限预设目录，可选查询会话当前权限 | 无 | `sessionId` |
 | `sessions` | 按最近活动轻量列出顶层未归档会话 | 无 | `cwd`, `query`, `limit` |
-| `dispatch` | 新建顶层会话并异步提交任务 | `cwd`, `model`, `prompt` | `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
+| `dispatch` | 新建顶层会话并异步提交任务 | `cwd` / `workspaceId`（二选一）, `model`, `prompt` | `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
 | `resume` | 向空闲顶层会话追加新指令，或用 `mode: steer` 向运行中会话插队纠偏 | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff`, `mode` |
 | `configure` | 运行态修改权限、交互归属、自动转交、模型或推理强度 | `sessionId` + 以下至少一项 | `permission`, `interactionMode`, `autoHandoff`, `model`, `effort` |
 | `stop` | 取消会话当前活跃的回合与活跃子代理，或单停指定子代理 | `sessionId` | `agentId` |
@@ -118,7 +118,7 @@
 
 #### `workspaces`
 
-无参数（传 `{}`）。返回已登记的 DSH 工作区数组（含 `id`、`path` 及可选 `title`）。
+无参数（传 `{}`）。返回已登记的 DSH 工作区数组，每项含 `workspaceId`（工作区 ID，原 `id`）、`workspaceTitle`（工作区标题，原 `title`）、`workspacePath`（主目录物理路径，原 `path`）、`workspaceAdditionalDirectories`（附加目录字符串数组，仅 DSH 0.4——宿主提供 `defaultEnvironmentId` 与 `environments.get`——时始终返回，无附加目录为 `[]`，已剔除主目录并按首次出现去重，DSH 0.3 省略）与 `sessionCount`（未归档会话数量，排除 `archivedSessionIds`）。
 
 #### `models`
 
@@ -146,11 +146,12 @@
 
 #### `dispatch`
 
-新建顶层会话并异步提交任务，回执附带实际接收请求的实例 `profile`（以及 `interactionMode`、`autoHandoff`、`permission`）。
+新建顶层会话并异步提交任务，回执附带实际接收请求的实例 `profile`（以及 `interactionMode`、`autoHandoff`、`permission`）和本次派发命中的 `workspaceId`。`cwd` 与 `workspaceId` 二选一且互斥，同时传或都缺省均报错 `Specify exactly one of cwd and workspaceId.`。
 
 | 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `cwd` | 是 | 非空字符串 | — | 绝对路径，须恰好匹配一个已登记的工作区根目录；建议与调用方当前工作区保持一致，不要擅自上浮到公共父目录工作区。 |
+| `cwd` | 二选一 | 非空字符串 | — | 绝对路径且真实存在，解析为物理路径后按 `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` 四层优先级匹配（恰好 1 个 `main-exact` 直接派发，否则拒绝并附 `workspaces` 候选）；与 `workspaceId` 互斥。建议与调用方当前工作区保持一致，不要擅自上浮到公共父目录工作区。 |
+| `workspaceId` | 二选一 | 非空字符串 | — | `workspaces` 返回的精确工作区 ID，与 `cwd` 互斥；不存在时报 `Unknown DSH workspaceId.`。 |
 | `model` | 是 | 非空字符串 | — | `models` 返回的完整 `provider/model` 路由。 |
 | `prompt` | 是 | 非空字符串 | — | 完整任务文本，保留换行与约束。 |
 | `effort` | 否 | 非空字符串 | 模型默认值 | 须为 `model` 支持的推理强度。 |
@@ -299,7 +300,7 @@
 
 ### 响应信封与核心规则
 
-先检查 `isError`。`content[0].text` 在失败时为错误文本，成功时为 JSON 字符串。提交中断先核实投递情况。遇到 `input-required`，检查 `pendingDetails` 的来源和授权；`continued` 用 `callId` 回答，来源为 `desktop` 时请在该实例的 DSH 界面中处理。处理后继续 `wait`。
+先检查 `isError`。`content[0].text` 在失败时为错误文本，成功时为 JSON 字符串。`dispatch` 工作区匹配被拒时：有候选则 `content[0].text` 为单份 JSON 字符串 `{"error":"…","workspaces":[...]}`（候选按 `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` 排序，每条含 `workspaceId`、`workspaceTitle`、`workspacePath`、`workspaceAdditionalDirectories`（DSH 0.4 始终含，DSH 0.3 省略）、`match`、`matchedDirectory`（始终返回）与 `sessionCount`），无候选或路径非法时为纯错误文本。提交中断先核实投递情况。遇到 `input-required`，检查 `pendingDetails` 的来源和授权；`continued` 用 `callId` 回答，来源为 `desktop` 时请在该实例的 DSH 界面中处理。处理后继续 `wait`。
 
 **60 秒自动转交**：`autoHandoff` 控制 `whaleport` 模式下无人领取的交互是否在 60 秒后自动转交当前实例的 DSH 界面：新建默认 `true`，`resume` 和 `configure` 省略保留旧值；只有 `wait` 返回该交互才停止计时，`status`、`result`、`sessions`、`progress` 保持只读。交互领取与自动转交时序图见 [HTTP API 手册](HTTP-API.md#权限标题与接管)。
 

@@ -1,16 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, renameSync, mkdirSync, mkdtempSync, writeFileSync, statSync, rmSync, symlinkSync, readFileSync, readlinkSync, lstatSync } from 'node:fs'
+import { chmodSync, renameSync, mkdirSync, mkdtempSync, writeFileSync, statSync, rmSync, symlinkSync, readFileSync, readlinkSync, lstatSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { createServer as createHttpServer } from 'node:http'
 import { once } from 'node:events'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { host, task, titleHost } from './host.js'
+import { environmentHost, host, task, titleHost } from './host.js'
 
 
 const home = mkdtempSync(join(tmpdir(), 'whale port-'))
@@ -1207,4 +1207,78 @@ test('损坏配置允许轮换修复，卸载时写入失败只记录警告', as
   entry.dispose()
   assert.equal(warnings.length, 1)
   await assert.rejects(fetch(url))
+})
+
+test('dispatch 工作区歧义经 HTTP、MCP 与 CLI 结构化透传候选，--workspace-id 精确派发且不补 cwd', async t => {
+  // 上一用例故意把 connection.json 留作目录，先恢复为可写状态。
+  rmSync(connection, { recursive: true, force: true })
+  const root = mkdtempSync(join(tmpdir(), 'whale port-ws-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const shared = join(root, 'shared'), orphan = join(root, 'orphan')
+  mkdirSync(join(shared, 'nested'), { recursive: true })
+  mkdirSync(orphan, { recursive: true })
+  // w0 以当前目录为主目录（CLI 默认 --cwd 命中），w1 与 w2 共享 shared，无工作区覆盖 orphan。
+  const h = environmentHost([process.cwd(), shared, shared])
+  h.ctx.sessionController.create = () => ({ sessionId: 's' })
+  const api = operations(h.ctx, { poll: 5, grace: 10 })
+  const seen = []
+  const original = api.dispatch
+  t.mock.method(api, 'dispatch', function (...args) {
+    seen.push(args[0])
+    return original.apply(this, args)
+  })
+  const entry = service(api)
+  t.after(() => entry.dispose())
+  await entry.ready
+  const { port } = await entry.update({ action: 'random' })
+  await entry.update({ action: 'start', port })
+  const url = 'http://127.0.0.1:' + port
+  const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + read().token }
+  const post = (name, body) => fetch(url + '/v1/' + name, { method: 'POST', headers, body: JSON.stringify(body) })
+  const go = { model: task.model, prompt: 'go' }
+  const ambiguous = { ...go, cwd: shared }
+  const uncovered = 'No DSH workspace covers this path. Register the directory in DSH or run workspaces to inspect available workspaces.'
+  const mismatch = 'Multiple DSH workspaces share this main directory. Retry with workspaceId.'
+  const candidates = [['w1', 'main-exact'], ['w2', 'main-exact']]
+  // HTTP 400 附带全部候选；无候选时只有 error。
+  const body = await (await post('dispatch', ambiguous)).json()
+  assert.match(body.error, /Multiple DSH workspaces share this main directory\. Retry with workspaceId\./)
+  assert.deepEqual(body.workspaces.map(w => [w.workspaceId, w.match, w.matchedDirectory]), candidates.map(([id, match]) => [id, match, realpathSync(shared)]))
+  assert.deepEqual(await (await post('dispatch', { ...go, cwd: orphan })).json(), { error: uncovered })
+  // MCP 返回单份 JSON，候选不重复出现在文本中。
+  const client = new Client({ name: 'test', version: '1' })
+  t.after(() => client.close())
+  await client.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp'), { requestInit: { headers } }))
+  const res = await client.callTool({ name: 'dispatch', arguments: ambiguous })
+  assert.equal(res.isError, true)
+  assert.equal(res.content.length, 1)
+  const payload = JSON.parse(res.content[0].text)
+  assert.match(payload.error, /Multiple DSH workspaces share this main directory\. Retry with workspaceId\./)
+  assert.deepEqual(payload.workspaces.map(w => w.workspaceId), ['w1', 'w2'])
+  const plain = await client.callTool({ name: 'dispatch', arguments: { ...go, cwd: orphan } })
+  assert.equal(plain.isError, true)
+  assert.equal(plain.content[0].text, uncovered)
+  // CLI：--workspace-id 精确派发且不自动补 cwd；与 --cwd 同传在发送前拒绝；默认仍用当前目录。
+  const pinned = await cli(['dispatch', '--model', task.model, '--prompt', 'go', '--workspace-id', 'w1'])
+  assert.equal(pinned.workspaceId, 'w1')
+  assert.deepEqual(seen.at(-1), { ...go, workspaceId: 'w1' })
+  const before = seen.length
+  assert.match(await cli(['dispatch', '--model', task.model, '--prompt', 'go', '--workspace-id', 'w1', '--cwd', '.'], '', 1), /exactly one of cwd and workspaceId/)
+  assert.equal(seen.length, before)
+  assert.equal((await cli(['dispatch', '--model', task.model, '--prompt', 'go'])).workspaceId, 'w0')
+  assert.equal(seen.at(-1).cwd, process.cwd())
+  // 歧义失败：stderr 第一行为错误、第二行为候选 JSON，退出码 1；无候选时只有一行。
+  const lines = (await cli(['dispatch', '--model', task.model, '--prompt', 'go', '--cwd', shared], '', 1)).trimEnd().split('\n')
+  assert.equal(lines.length, 2)
+  assert.equal(lines[0], 'whaleport: ' + mismatch)
+  assert.deepEqual(JSON.parse(lines[1]).map(w => [w.workspaceId, w.match]), candidates)
+  assert.equal((await cli(['dispatch', '--model', task.model, '--prompt', 'go', '--cwd', orphan], '', 1)).trimEnd().split('\n').length, 1)
+  assert.match(await cli(['dispatch', '--model', task.model, '--prompt', 'go', '--workspace-id', 'nope'], '', 1), /^whaleport: Unknown DSH workspaceId\.$/m)
+})
+
+test('CLI 帮助说明 --workspace-id 与 --cwd 互斥且不含汉字', () => {
+  const help = execFileSync(process.execPath, [executable, '--help'], { encoding: 'utf8' })
+  assert.match(help, /--cwd DIR \| --workspace-id ID/)
+  assert.match(help, /mutually exclusive/)
+  assert.doesNotMatch(help, /\p{Script=Han}/u)
 })

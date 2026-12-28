@@ -59,7 +59,7 @@ flowchart TB
 
 ## Compatibility and verification
 
-The plugin requires Node.js ≥22.15.0 and supports DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`. The workspace root comes from `Workspace.path` on DSH 0.3 and from the default environment’s main directory on DSH 0.4. Dispatch requires exactly one matching workspace.
+The plugin requires Node.js ≥22.15.0 and supports DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`. The workspace main directory comes from `Workspace.path` on DSH 0.3 and from the default environment’s main directory on DSH 0.4; DSH 0.4 also exposes additional directories through `environments.get` (`workspaceAdditionalDirectories`, `[]` when there are none; omitted on DSH 0.3) and reports `sessionCount` excluding archived sessions. `workspaces` returns `workspaceId`, `workspaceTitle`, `workspacePath`, `workspaceAdditionalDirectories` (DSH 0.4), and `sessionCount`. `dispatch` accepts `cwd` or `workspaceId` (exactly one, mutually exclusive): dispatching by `cwd` proceeds directly only on exactly one `main-exact` hit; otherwise it is rejected and candidates are returned in full across `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` (each with `matchedDirectory`) for the caller to retry with `workspaceId`.
 
 When upgrading DSH, check injected services, model resolution, session events, subagent slots, persisted workflow events, settings UI loading, and discovery and launch of the bundled Node.js.
 

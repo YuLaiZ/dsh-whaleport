@@ -104,6 +104,36 @@ test('三套 Skill 与 CLI 参考覆盖进展查看、模型热改与已转交�
   assert.match(commands, /`sessions` and `progress` are read-only/)
 })
 
+test('双语手册与三套 Skill 覆盖工作区字段与派发候选规则', () => {
+  const docFields = ['workspaceId', 'workspaceAdditionalDirectories', 'sessionCount', 'matchedDirectory']
+  for (const suffix of ['.md', '.en.md']) {
+    const zh = suffix === '.md'
+    const cli = read('docs/CLI' + suffix)
+    const http = read('docs/HTTP-API' + suffix)
+    const mcp = read('docs/MCP' + suffix)
+    assert.match(cli, /\[--cwd DIR \| --workspace-id ID\]/)
+    for (const field of docFields) {
+      assert.ok(cli.includes('`' + field + '`'), 'docs/CLI' + suffix + ' ' + field)
+      assert.ok(http.includes('`' + field + '`'), 'docs/HTTP-API' + suffix + ' ' + field)
+      assert.ok(mcp.includes('`' + field + '`'), 'docs/MCP' + suffix + ' ' + field)
+    }
+    assert.match(http, zh ? /主目录精确匹配/ : /main-exact/)
+    assert.match(read('README' + suffix), /workspaceId/)
+  }
+  for (const kind of ['cli', 'mcp', 'http']) {
+    const dir = 'skills/whaleport-' + kind
+    const main = read(dir + '/SKILL.md')
+    const refs = [...main.matchAll(/\]\((references\/[^)]+)\)/g)].map(([, link]) => read(dir + '/' + link))
+    const content = [main, ...refs].join('\n')
+    for (const field of ['workspaceId', 'workspaceAdditionalDirectories', 'sessionCount', 'matchedDirectory'])
+      assert.ok(content.includes(field), 'skills/whaleport-' + kind + ' ' + field)
+    assert.match(main, kind === 'cli' ? /--workspace-id/ : /workspaceId/)
+    assert.match(main, /main-exact/)
+    assert.doesNotMatch(main, /ends with.*Retry with workspaceId/i)
+    assert.match(main, /workspaces` candidates/)
+  }
+})
+
 test('帮助、双语指南和三套 Skill 说明多实例选择', () => {
   const help = execFileSync(process.execPath, ['bin/whaleport.mjs', '--help'], { encoding: 'utf8' })
   assert.match(help, /--profile <name>/)
@@ -126,6 +156,7 @@ test('双语 CLI、HTTP API 与 MCP 手册的参数表覆盖全部 13 个操作�
     provider: '--provider',
     sessionId: 'SESSION',
     cwd: '--cwd',
+    workspaceId: '--workspace-id',
     query: '--query',
     limit: '--limit',
     model: '--model',

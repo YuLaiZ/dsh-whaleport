@@ -1,35 +1,167 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { environmentHost, host, selection, task, titleHost } from './host.js'
 import { answerOf } from '../src/gate.js'
 import { tools, validate } from '../src/tools.js'
 import { operations } from '../src/core.js'
 const id = { sessionId: 's' }
-test('DSH 0.3 保留工作区 path 并按原工作区派发', async () => {
-  const api = operations(host().ctx)
-  assert.equal(api.workspaces()[0].path, task.cwd)
-  assert.equal((await api.dispatch(task)).sessionId, 's')
+// 临时目录树：返回新建子目录的原始路径，派发匹配时由 core 解析为物理路径。
+function tree(t) {
+  const root = mkdtempSync(join(tmpdir(), 'whale port-tree-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  return (...parts) => {
+    const dir = join(root, ...parts)
+    mkdirSync(dir, { recursive: true })
+    return dir
+  }
+}
+const physical = realpathSync
+const noCreate = (h) => { h.ctx.sessionController.create = () => assert.fail('不应创建会话') }
+// 等待派发被拒绝并返回错误对象，便于检查 workspaces 属性。
+async function refused(promise, pattern) {
+  const error = await promise.then(() => assert.fail('应当拒绝派发'), (e) => e)
+  assert.match(error.message, pattern)
+  return error
+}
+const { cwd: ignored, ...withoutCwd } = task
+test('DSH 0.3 workspaces 返回 workspaceId/workspaceTitle/workspacePath/sessionCount、省略附加目录，按 cwd 派发回执附带 workspaceId', async () => {
+  const h = host(), api = operations(h.ctx)
+  assert.deepEqual(api.workspaces(), [{ workspaceId: 'w', workspaceTitle: undefined, workspacePath: task.cwd, sessionCount: 1 }])
+  h.ctx.workspaceRegistry.archivedSessionIds = ['s']
+  assert.equal(api.workspaces()[0].sessionCount, 0)
+  h.ctx.workspaceRegistry.archivedSessionIds = []
+  assert.equal((await api.dispatch(task)).workspaceId, 'w')
 })
-test('DSH 0.4 列出默认环境主目录并用匹配的工作区 ID 创建会话', async () => {
-  const h = environmentHost(['/', task.cwd])
-  const created = []
-  h.ctx.sessionController.create = request => {
+test('DSH 0.4 workspaces 列出主目录、始终附带剔除主目录并去重的附加目录数组，sessionCount 排除已归档会话', () => {
+  const extra = join(task.cwd, 'a')
+  const h = environmentHost(['/', { path: task.cwd, additional: [task.cwd, extra, extra], sessionIds: ['s1', 's2', 'gone'], title: 'Main' }],
+    { archivedSessionIds: ['gone'] })
+  assert.deepEqual(operations(h.ctx).workspaces(), [
+    { workspaceId: 'w0', workspaceTitle: 'Project 0', workspacePath: '/', workspaceAdditionalDirectories: [], sessionCount: 0 },
+    { workspaceId: 'w1', workspaceTitle: 'Main', workspacePath: task.cwd, workspaceAdditionalDirectories: [extra], sessionCount: 2 },
+  ])
+})
+test('dispatch 按 workspaceId 精确派发并返回 workspaceId，未知 ID 报错且不创建会话', async () => {
+  const h = environmentHost(['/', task.cwd]), created = []
+  h.ctx.sessionController.create = (request) => {
     created.push(request)
     return { sessionId: 's' }
   }
   const api = operations(h.ctx)
-  assert.deepEqual(api.workspaces()[1], { id: 'w1', title: 'Project 1', path: task.cwd })
-  assert.equal((await api.dispatch(task)).status, 'accepted')
+  for (const workspaceId of ['w0', 'w1']) assert.equal((await api.dispatch({ ...withoutCwd, workspaceId })).workspaceId, workspaceId)
+  assert.deepEqual(created, [{ workspaceId: 'w0' }, { workspaceId: 'w1' }])
+  assert.equal('workspaces' in (await refused(api.dispatch({ ...withoutCwd, workspaceId: 'nope' }), /^Unknown DSH workspaceId\.$/)), false)
+  assert.equal(created.length, 2)
+})
+test('validate 与 core 都要求 dispatch 的 cwd 与 workspaceId 二选一', async () => {
+  for (const args of [{ ...task, workspaceId: 'w1' }, withoutCwd])
+    assert.throws(() => validate('dispatch', args), /Specify exactly one of cwd and workspaceId\.$/)
+  validate('dispatch', task)
+  validate('dispatch', { ...withoutCwd, workspaceId: 'w1' })
+  const h = environmentHost([task.cwd])
+  noCreate(h)
+  const api = operations(h.ctx)
+  for (const args of [{ ...task, workspaceId: 'w0' }, withoutCwd])
+    await refused(api.dispatch(args), /^Specify exactly one of cwd and workspaceId\.$/)
+  assert.equal(h.prompts.length, 0)
+})
+test('core 层互斥按 undefined 判断、空字符串不能绕过；存在的普通文件作为 cwd 视为无效目录', async (t) => {
+  const make = tree(t), h = environmentHost(['/', task.cwd])
+  noCreate(h)
+  const api = operations(h.ctx)
+  for (const patch of [{ cwd: '', workspaceId: 'w1' }, { cwd: task.cwd, workspaceId: '' }])
+    await refused(api.dispatch({ model: task.model, prompt: 'go', ...patch }), /^Specify exactly one of cwd and workspaceId\.$/)
+  // 普通文件是有效的物理路径但不是目录，按无效 cwd 报错且不附带候选。
+  const file = join(make('files'), 'note.txt')
+  writeFileSync(file, 'x')
+  assert.equal('workspaces' in (await refused(api.dispatch({ ...task, cwd: file }), /^Provide an absolute existing directory path for cwd\.$/)), false)
+  assert.equal(h.prompts.length, 0)
+})
+test('唯一 main-exact 工作区直接派发并返回 workspaceId，不受父级工作区干扰', async (t) => {
+  const make = tree(t), parent = make('parent'), child = make('parent', 'child'), created = []
+  const h = environmentHost([parent, child])
+  h.ctx.sessionController.create = (request) => {
+    created.push(request)
+    return { sessionId: 's' }
+  }
+  assert.equal((await operations(h.ctx).dispatch({ ...task, cwd: child })).workspaceId, 'w1')
   assert.deepEqual(created, [{ workspaceId: 'w1' }])
   assert.equal(h.prompts.length, 1)
 })
-test('DSH 0.4 多个工作区共享主目录时拒绝派发，不创建会话', async () => {
-  const h = environmentHost([task.cwd, task.cwd])
-  const api = operations(h.ctx)
-  h.ctx.sessionController.create = () => assert.fail('不应创建会话')
-  assert.deepEqual(api.workspaces().map(w => w.path), [task.cwd, task.cwd])
-  await assert.rejects(api.dispatch(task), /exactly one DSH workspace/)
+test('多个工作区共享主目录时拒绝派发、不创建会话，并按优先级与就近顺序全量返回候选（不截断）', async (t) => {
+  const make = tree(t), shared = make('shared'), root = dirname(shared), deeper = make('deeper', 'nest')
+  // 25 个共享主目录的工作区、一个以根目录为主目录的祖先、一个以根目录为附加目录的工作区，以及一个无关工作区。
+  const h = environmentHost([...Array.from({ length: 25 }, () => shared), root, { path: deeper, additional: [root] }, make('unrelated')])
+  noCreate(h)
+  const error = await refused(operations(h.ctx).dispatch({ ...task, cwd: shared }),
+    /^Multiple DSH workspaces share this main directory\. Retry with workspaceId\.$/)
+  assert.deepEqual(error.workspaces.map((w) => [w.workspaceId, w.match, w.matchedDirectory]), [
+    ...Array.from({ length: 25 }, (_, i) => ['w' + i, 'main-exact', physical(shared)]),
+    ['w25', 'main-ancestor', physical(root)],
+    ['w26', 'additional-ancestor', physical(root)],
+  ])
   assert.equal(h.prompts.length, 0)
+})
+test('子目录命中时按就近顺序召回祖先工作区，同级深度相同保持注册表顺序', async (t) => {
+  const make = tree(t), a = make('a'), b = make('a', 'b'), c = make('a', 'b', 'c'), target = make('a', 'b', 'c', 'd')
+  const h = environmentHost([a, c, b])
+  noCreate(h)
+  const api = operations(h.ctx)
+  const error = await refused(api.dispatch({ ...task, cwd: target }),
+    /^No DSH workspace uses this path as its main directory\. Review matching workspaces and retry with workspaceId\.$/)
+  assert.deepEqual(error.workspaces.map((w) => [w.workspaceId, w.match]), [['w1', 'main-ancestor'], ['w2', 'main-ancestor'], ['w0', 'main-ancestor']])
+  // 两个工作区以同一目录为附加目录时深度相同，保持注册表顺序。
+  const shared = make('shared'), inside = make('shared', 'x'), twin = make('twin')
+  const ties = environmentHost([{ path: make('p0'), additional: [shared] }, { path: make('p1'), additional: [shared] }, twin])
+  noCreate(ties)
+  const tied = await refused(operations(ties.ctx).dispatch({ ...task, cwd: inside }), /Review matching workspaces/)
+  assert.deepEqual(tied.workspaces.map((w) => [w.workspaceId, w.match, w.matchedDirectory]),
+    [['w0', 'additional-ancestor', physical(shared)], ['w1', 'additional-ancestor', physical(shared)]])
+})
+test('同工作区多目录命中只保留最高优先级，优先级高于就近，候选对象字段完整', async (t) => {
+  const make = tree(t), root = dirname(make('a')), a = make('a'), deep = make('a', 'b', 'c', 'd'), target = make('a', 'b', 'c', 'd', 'e')
+  // w0 同时命中主目录祖先（远）与附加目录祖先（近），保留 main-ancestor；w1 的主目录祖先更近排在前。
+  const h = environmentHost([{ path: root, additional: [deep] }, a, { path: make('other'), additional: [make('a', 'b')], sessionIds: ['x'] }])
+  noCreate(h)
+  const error = await refused(operations(h.ctx).dispatch({ ...task, cwd: target }), /Review matching workspaces/)
+  assert.deepEqual(error.workspaces, [
+    { workspaceId: 'w1', workspaceTitle: 'Project 1', workspacePath: a, workspaceAdditionalDirectories: [], match: 'main-ancestor', matchedDirectory: physical(a), sessionCount: 0 },
+    { workspaceId: 'w0', workspaceTitle: 'Project 0', workspacePath: root, workspaceAdditionalDirectories: [deep], match: 'main-ancestor', matchedDirectory: physical(root), sessionCount: 0 },
+    { workspaceId: 'w2', workspaceTitle: 'Project 2', workspacePath: make('other'), workspaceAdditionalDirectories: [make('a', 'b')], match: 'additional-ancestor', matchedDirectory: physical(make('a', 'b')), sessionCount: 1 },
+  ])
+  // 同工作区同时命中附加目录精确与主目录祖先时，去重保留 additional-exact。
+  const base = make('base'), exact = make('base', 'x', 'y')
+  const dedup = environmentHost([{ path: base, additional: [exact] }, make('base', 'x')])
+  noCreate(dedup)
+  const error2 = await refused(operations(dedup.ctx).dispatch({ ...task, cwd: exact }), /Review matching workspaces/)
+  assert.deepEqual(error2.workspaces.map((w) => [w.workspaceId, w.match, w.matchedDirectory]),
+    [['w0', 'additional-exact', physical(exact)], ['w1', 'main-ancestor', physical(make('base', 'x'))]])
+})
+test('路径段边界防误判、无覆盖与非绝对或不存在的 cwd 报错且不附带 workspaces', async (t) => {
+  const make = tree(t), ab = make('a', 'b'), bc = make('a', 'bc')
+  const h = environmentHost([ab, make('elsewhere')])
+  noCreate(h)
+  const api = operations(h.ctx)
+  const bare = /^No DSH workspace covers this path\. Register the directory in DSH or run workspaces to inspect available workspaces\.$/
+  assert.equal('workspaces' in (await refused(api.dispatch({ ...task, cwd: bc }), bare)), false)
+  assert.equal('workspaces' in (await refused(api.dispatch({ ...task, cwd: make('uncovered', 'deep') }), bare)), false)
+  const invalid = /^Provide an absolute existing directory path for cwd\.$/
+  for (const cwd of ['relative/path', join(ab, 'missing')])
+    assert.equal('workspaces' in (await refused(api.dispatch({ ...task, cwd }), invalid)), false)
+  assert.equal(h.prompts.length, 0)
+})
+test('DSH 0.3 候选省略 workspaceAdditionalDirectories 但仍含 matchedDirectory 与 sessionCount', async () => {
+  const h = host()
+  h.ctx.workspaceRegistry.list = () => [{ id: 'w', path: task.cwd, sessionIds: ['s'] }, { id: 'w2', path: task.cwd, title: 'Second', sessionIds: [] }]
+  noCreate(h)
+  const error = await refused(operations(h.ctx).dispatch(task), /Multiple DSH workspaces share this main directory/)
+  assert.deepEqual(error.workspaces, [
+    { workspaceId: 'w', workspaceTitle: undefined, workspacePath: task.cwd, match: 'main-exact', matchedDirectory: physical(task.cwd), sessionCount: 1 },
+    { workspaceId: 'w2', workspaceTitle: 'Second', workspacePath: task.cwd, match: 'main-exact', matchedDirectory: physical(task.cwd), sessionCount: 0 },
+  ])
 })
 test('新建与续用只更改会话模型，并保留原文', async () => {
   const h = host(),

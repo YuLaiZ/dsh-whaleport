@@ -61,14 +61,18 @@ async function call(name, args, signal, source = 'cli', profile, onProfile) {
     const result = await response.json().catch(() => {
       throw Error('Unexpected response from WhalePort. Check the port in WhalePort settings.')
     })
-    if (!response.ok) throw Error(result.error ?? 'Connection failed')
+    if (!response.ok) {
+      const error = Error(result.error ?? 'Connection failed')
+      if (Array.isArray(result.workspaces)) error.workspaces = result.workspaces
+      throw error
+    }
     return result
   }
 }
 async function main(argv) {
   let profile
   const valueOptions = new Set([
-    '--cwd', '--provider', '--model', '--effort', '--prompt', '--permission', '--title', '--client', '--timeout-ms',
+    '--cwd', '--workspace-id', '--provider', '--model', '--effort', '--prompt', '--permission', '--title', '--client', '--timeout-ms',
     '--query', '--limit', '--agent', '--since-cursor',
     '--interaction-mode', '--interaction-id', '--call-id', '--decision', '--feedback', '--custom', '--answers-json', '--selected',
   ])
@@ -102,7 +106,7 @@ Discovery:
   --limit N                     Return at most N sessions (1 to 100, default 20)
 
 Tasks:
-  dispatch --model provider/model [--effort ID] [--cwd DIR] [--prompt TEXT]
+  dispatch --model provider/model [--effort ID] [--cwd DIR | --workspace-id ID] [--prompt TEXT]
            [--wait [--timeout-ms MS | --until-done]]
                                 Start a new DSH session and send a task
   resume SESSION [--model provider/model [--effort ID]] [--steer] [--prompt TEXT]
@@ -122,6 +126,12 @@ Options for dispatch, resume and configure:
                                 Hand an unclaimed interaction to the DSH interface after 60 seconds
                                 (on by default for new sessions; resume and configure keep the old value)
   --permission PRESET           Apply a listed session preset (never custom)
+
+Options for dispatch:
+  --cwd DIR                      Existing directory path matched against workspace main directories
+                                 (dispatches directly only on a unique main-directory match; otherwise
+                                 fails with ranked candidates to retry with --workspace-id)
+  --workspace-id ID              Pick this exact workspace from workspaces instead; exclusive with --cwd
 
 Options for dispatch and resume:
   --title TEXT                  Pin a session title (80 UTF-8 bytes including prefix)
@@ -158,7 +168,9 @@ Setup & MCP:
   --help | --version            Show help or version
 
 Notes:
-  - --cwd defaults to the current directory (must be a registered workspace root).
+  - --cwd defaults to the current directory; --cwd and --workspace-id are mutually exclusive.
+  - When several workspaces share a main directory or none uses the path as its main directory, dispatch
+    fails without creating a session and lists matching workspaces; retry with --workspace-id.
   - Omit --prompt to read the task from stdin; add --wait to wait after sending.
   - --timeout-ms accepts 1 to 86400000 ms (default 30000); --until-done has no time limit.
   - Long waits are sent as slices of at most 240000 ms. HTTP and MCP keep a 30-minute limit per request.
@@ -179,7 +191,7 @@ Notes:
     allowPositionals: true,
     options: {
       ...Object.fromEntries(
-        ['cwd', 'provider', 'model', 'effort', 'prompt', 'permission', 'title', 'client', 'timeout-ms', 'query', 'limit']
+        ['cwd', 'workspace-id', 'provider', 'model', 'effort', 'prompt', 'permission', 'title', 'client', 'timeout-ms', 'query', 'limit']
           .map((k) => [k, { type: 'string' }]),
       ),
       ...Object.fromEntries(['agent', 'since-cursor'].map((k) => [k, { type: 'string' }])),
@@ -207,7 +219,7 @@ Notes:
   if (untilDone && ms !== undefined) throw Error('Choose --until-done or --timeout-ms.')
   if (untilDone && !wait && name !== 'wait') throw Error('--until-done requires wait, dispatch --wait or resume --wait.')
   if (positionals.length) input.sessionId = positionals[0]
-  for (const key of ['interaction-mode', 'interaction-id', 'call-id', 'handoff-to-desktop', 'since-cursor']) {
+  for (const key of ['interaction-mode', 'interaction-id', 'call-id', 'handoff-to-desktop', 'since-cursor', 'workspace-id']) {
     if (!Object.hasOwn(input, key)) continue
     input[key.replace(/-(.)/g, (_, c) => c.toUpperCase())] = input[key]
     delete input[key]
@@ -243,7 +255,12 @@ Notes:
       input = { ...input, ...body }
     }
   }
-  if (name === 'dispatch') input.cwd = resolve(input.cwd ?? '.')
+  // dispatch: without --cwd or --workspace-id the current directory is used; --workspace-id alone never fills cwd;
+  // a given --cwd is always resolved so that passing both is rejected by validation.
+  if (name === 'dispatch') {
+    if (input.cwd === undefined && input.workspaceId === undefined) input.cwd = resolve('.')
+    else if (input.cwd !== undefined) input.cwd = resolve(input.cwd)
+  }
   if (name === 'sessions' && input.cwd !== undefined) input.cwd = resolve(input.cwd)
   if (input.limit !== undefined) input.limit = Number(input.limit)
   if (input.sinceCursor !== undefined) input.sinceCursor = Number(input.sinceCursor)
@@ -271,5 +288,6 @@ Notes:
 }
 main(process.argv.slice(2)).catch((e) => {
   console.error('whaleport: ' + e.message)
+  if (Array.isArray(e.workspaces)) console.error(JSON.stringify(e.workspaces))
   process.exitCode = 1
 })

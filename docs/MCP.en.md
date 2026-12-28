@@ -104,7 +104,7 @@ After saving your client settings and restarting/reloading the client:
 | `models` | List model routes and supported reasoning efforts | None | `provider` |
 | `permissions` | List permission presets and optionally inspect a session | None | `sessionId` |
 | `sessions` | List top-level unarchived sessions lightly by recent activity | None | `cwd`, `query`, `limit` |
-| `dispatch` | Create a top-level session and submit a task asynchronously | `cwd`, `model`, `prompt` | `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
+| `dispatch` | Create a top-level session and submit a task asynchronously | `cwd` / `workspaceId` (exactly one), `model`, `prompt` | `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
 | `resume` | Send a new instruction to an idle session, or steer a running session with `mode: steer` | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff`, `mode` |
 | `configure` | Change permission, routing, auto-handoff, model, or effort at runtime | `sessionId` + at least one | `permission`, `interactionMode`, `autoHandoff`, `model`, `effort` |
 | `stop` | Cancel the active turn and active subagents, or interrupt one subagent | `sessionId` | `agentId` |
@@ -118,7 +118,7 @@ After saving your client settings and restarting/reloading the client:
 
 #### `workspaces`
 
-No parameters (pass `{}`). Returns registered DSH workspaces (`id`, `path`, and optional `title`).
+No parameters (pass `{}`). Returns registered DSH workspaces, each with `workspaceId` (workspace ID, previously `id`), `workspaceTitle` (workspace title, previously `title`), `workspacePath` (physical path of the main directory, previously `path`), `workspaceAdditionalDirectories` (string array of additional directories; always returned on DSH 0.4—host provides `defaultEnvironmentId` and `environments.get`—`[]` when there are none, main directory removed and deduplicated by first occurrence, omitted on DSH 0.3), and `sessionCount` (unarchived sessions, excluding `archivedSessionIds`).
 
 #### `models`
 
@@ -146,11 +146,12 @@ Returns `{"sessions":[...]}` sorted by recent activity without activating cold s
 
 #### `dispatch`
 
-Creates a top-level session and submits the task asynchronously. The receipt includes `profile`, the instance that actually took the request (plus `interactionMode`, `autoHandoff`, and `permission`).
+Creates a top-level session and submits the task asynchronously. The receipt includes `profile`, the instance that actually took the request (plus `interactionMode`, `autoHandoff`, `permission`, and the `workspaceId` used for this dispatch). `cwd` and `workspaceId` are required and mutually exclusive; passing both or neither errors with `Specify exactly one of cwd and workspaceId.`.
 
 | Argument | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
-| `cwd` | Yes | Non-empty string | — | Absolute path matching exactly one registered workspace root. Match the caller's current workspace rather than falling back to a shared parent workspace. |
+| `cwd` | One of two | Non-empty string | — | Absolute, existing path; resolved to its physical path and matched by `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` priority (exactly one `main-exact` dispatches directly; otherwise rejected with `workspaces` candidates); exclusive with `workspaceId`. Match the caller’s current workspace rather than falling back to a shared parent workspace. |
+| `workspaceId` | One of two | Non-empty string | — | Exact workspace ID from `workspaces`, exclusive with `cwd`; an unknown ID errors with `Unknown DSH workspaceId.`. |
 | `model` | Yes | Non-empty string | — | Exact `provider/model` route from `models`. |
 | `prompt` | Yes | Non-empty string | — | Full task text including line breaks and constraints. |
 | `effort` | No | Non-empty string | Model default | Effort ID supported by `model`. |
@@ -299,7 +300,7 @@ Use the top-level `rootSessionId` as `sessionId`. **Supply exactly one of `inter
 
 ### Response envelope and key rules
 
-Check `isError` first. `content[0].text` holds error text on failure or a JSON string on success. Verify delivery before retrying interrupted submissions. On `input-required` check ownership and authorization in `pendingDetails`; answer `continued` items by `callId`, and for `desktop` items inspect and respond in the DSH interface for this instance. Continue with `wait` after resolution.
+Check `isError` first. `content[0].text` holds error text on failure or a JSON string on success. When a `dispatch` workspace match is rejected with candidates, `content[0].text` is a single JSON string `{"error":"…","workspaces":[...]}` (candidates ordered `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor`, each carrying `workspaceId`, `workspaceTitle`, `workspacePath`, `workspaceAdditionalDirectories` (always present on DSH 0.4, omitted on DSH 0.3), `match`, `matchedDirectory` (always present), and `sessionCount`); with no candidates or an invalid path it is the plain error text. Verify delivery before retrying interrupted submissions. On `input-required` check ownership and authorization in `pendingDetails`; answer `continued` items by `callId`, and for `desktop` items inspect and respond in the DSH interface for this instance. Continue with `wait` after resolution.
 
 **60-second auto-handoff**: `autoHandoff` controls whether an unclaimed interaction in `whaleport` mode hands off to the interface after 60 seconds: new sessions default to `true`, and `resume` / `configure` keep the old value when omitted. Only a `wait` that returns the interaction stops the timer; `status`, `result`, `sessions`, and `progress` stay read-only. See the sequence diagrams in the [HTTP API guide](HTTP-API.en.md#permissions-titles-and-routing).
 

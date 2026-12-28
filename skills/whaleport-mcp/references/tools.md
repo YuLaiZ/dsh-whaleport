@@ -14,7 +14,7 @@ Shared rules: JSON object with `additionalProperties: false`; strings must conta
 | `models` | None | `provider` (string, filter catalog) |
 | `permissions` | None | `sessionId` (top-level string; omit for catalog only) |
 | `sessions` | None | `cwd` (abs workspace path), `query` (case-insensitive title substring), `limit` (int `1`–`100`, default `20`) |
-| `dispatch` | `cwd`, `model`, `prompt` | `effort` (supported by `model`), `permission` (never `custom`), `title` (≤80 UTF-8 bytes w/ prefix), `client` (required if Client prefix enabled), `interactionMode` (`"whaleport"`\|`"desktop"`, default `"whaleport"`), `autoHandoff` (bool, default `true`) |
+| `dispatch` | `cwd` or `workspaceId` (exactly one), `model`, `prompt` | `cwd` (absolute, existing; exactly one `main-exact` workspace dispatches directly, otherwise rejected without a session and ranked `workspaces` candidates are returned—retry with `workspaceId`), `workspaceId` (exact ID from `workspaces`; `Unknown DSH workspaceId.` if missing), `effort` (supported by `model`), `permission` (never `custom`), `title` (≤80 UTF-8 bytes w/ prefix), `client` (required if Client prefix enabled), `interactionMode` (`"whaleport"`\|`"desktop"`, default `"whaleport"`), `autoHandoff` (bool, default `true`) |
 | `resume` | `sessionId`, `prompt` | `model`, `effort` (requires `model`), `permission` (never `custom`), `title` (≤80 UTF-8 bytes), `client` (required if Client prefix enabled & `title` set), `interactionMode` (default keep memory), `autoHandoff` (bool, default keep old), `mode` (`"queue"`\|`"steer"`, default `"queue"`) |
 | `configure` | `sessionId` + ≥1 setting | `permission` (never `custom`), `interactionMode` (`"whaleport"`\|`"desktop"`), `autoHandoff` (bool, keep old), `model` (default effort if `effort` omitted), `effort` (alone keeps current model) |
 | `stop` | `sessionId` | `agentId` (interrupt only that subagent without stopping the root or siblings; otherwise top-level cancel keeps queued messages and cascades to active subagents) |
@@ -74,7 +74,7 @@ Both `dispatch` and `resume` accept an authorized `permission` from `options[].v
 }
 ```
 
-Requires `cwd`, `model` and `prompt`. `effort` is optional. Use an absolute registered root. Encode a newline once in JSON. When supplying a native string, keep the actual line break. Keep the entire request within 1 MiB.
+Requires `cwd` or `workspaceId` (exactly one), `model` and `prompt`. `effort` is optional. For `cwd`, use an absolute existing directory that resolves to a physical path: exactly one workspace using it as its main directory (`main-exact`) dispatches directly; otherwise dispatch is rejected without creating a session and the error carries ranked `workspaces` candidates (each with `workspaceId`, `workspaceTitle`, `workspacePath`, `workspaceAdditionalDirectories` on DSH 0.4, `match`, `matchedDirectory`, `sessionCount`)—pick the matching one and retry passing that `workspaceId`. Encode a newline once in JSON. When supplying a native string, keep the actual line break. Keep the entire request within 1 MiB.
 
 ### resume
 
@@ -140,7 +140,7 @@ A successful tool call returns JSON inside a text item. Some clients unpack it a
 {"content":[{"type":"text","text":"{\"sessionId\":\"session-123\",\"status\":\"timeout\"}"}]}
 ```
 
-When `isError` is true, read the diagnostic text directly. A successful tool call can still report a failed DSH task. Inspect the decoded `status`.
+When `isError` is true, read the diagnostic text directly. A rejected workspace dispatch with candidates returns a single JSON string `{"error":"…","workspaces":[...]}` inside the text item—pick the matching `workspaceId` and retry; with no candidates or an invalid path the text is the plain error message. A successful tool call can still report a failed DSH task. Inspect the decoded `status`.
 
 ### respond
 
@@ -160,7 +160,7 @@ Check `permissions` for `available`, `defaultPreset`, `options[].value` and opti
 
 ## Read responses
 
-`workspaces` returns a list of workspaces with `id`, `path`, and optional `title`. Use `path` for `cwd`. A subdirectory may not match a registered root.
+`workspaces` returns one item per workspace: `workspaceId`, `workspaceTitle`, `workspacePath` (physical main directory), `workspaceAdditionalDirectories` (string array; always present on DSH 0.4, `[]` when empty, omitted on DSH 0.3), and `sessionCount` (unarchived sessions). Prefer an exact `workspaceId` from this list over guessing a path; a subdirectory may not match a registered root.
 
 `models` groups routes by provider. A provider may return `error` instead of a model list. Check each requested provider even if the overall call succeeds. Example values below illustrate the response shape.
 
@@ -170,10 +170,10 @@ Check `permissions` for `available`, `defaultPreset`, `options[].value` and opti
 
 Use the full `model` value as returned. When choosing a new route, omit `effort` to use its default if the user has no preference. When changing effort on resume, also specify the full route. Never silently substitute another model or effort.
 
-`dispatch` and `resume` both return a receipt like this one.
+`dispatch` and `resume` both return a receipt like this one (`workspaceId` is included on `dispatch`).
 
 ```json
-{"sessionId":"session-123","requestId":"request-456","status":"accepted","selection":{"provider":"example","model":"model-a","reasoningEffort":"high"},"permission":"read-only","interactionMode":"whaleport","autoHandoff":true,"profile":"desktop"}
+{"sessionId":"session-123","requestId":"request-456","status":"accepted","selection":{"provider":"example","model":"model-a","reasoningEffort":"high"},"permission":"read-only","interactionMode":"whaleport","autoHandoff":true,"workspaceId":"workspace-123","profile":"desktop"}
 ```
 
 Use `requestId` to identify a submission, `sessionId` for subsequent calls, and `profile` to reopen the session on the same server after a restart. `selection` shows the session choice checked before sending. A host receipt cannot establish how an upstream provider routed a request.

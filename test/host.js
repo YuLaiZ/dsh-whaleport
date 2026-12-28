@@ -80,14 +80,25 @@ export function host() {
   return { ctx, agent, events, childEvents, add, finish, state, prompts, children, jobs, pending, items, cancels, interrupts }
 }
 
-export function environmentHost(directories) {
+// DSH 0.4 模拟宿主。directories 每项为字符串主目录（向后兼容），或 { path, additional, sessionIds, title, id } 对象；
+// 环境资源以主目录为首项，附加目录紧随其后。options.archivedSessionIds 指定已归档会话。
+export function environmentHost(directories, { archivedSessionIds } = {}) {
   const h = host()
-  const workspaces = directories.map((_, i) => ({
-    id: 'w' + i, title: 'Project ' + i, defaultEnvironmentId: 'env' + i, sessionIds: [],
+  const spec = (entry, i) => (typeof entry === 'string' ? { path: entry } : entry)
+  const workspaces = directories.map((entry, i) => {
+    const { sessionIds = [], title = 'Project ' + i, id = 'w' + i } = spec(entry, i)
+    return { id, title, defaultEnvironmentId: 'env' + i, sessionIds }
+  })
+  const environments = new Map(workspaces.map((w, i) => {
+    const { path, additional = [] } = spec(directories[i], i)
+    return [w.defaultEnvironmentId, { id: w.defaultEnvironmentId, resources: [path, ...additional].map(dir => ({ kind: 'dir', path: dir })) }]
   }))
-  const roots = new Map(workspaces.map((w, i) => [w.defaultEnvironmentId, directories[i]]))
   h.ctx.workspaceRegistry.list = () => workspaces
-  h.ctx.workspaceRegistry.environments = { mainDirectory: id => roots.get(id) }
+  h.ctx.workspaceRegistry.environments = {
+    mainDirectory: id => environments.get(id).resources[0].path,
+    get: id => environments.get(id),
+  }
+  if (archivedSessionIds) h.ctx.workspaceRegistry.archivedSessionIds = archivedSessionIds
   return h
 }
 

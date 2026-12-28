@@ -2,7 +2,7 @@
 
 ## Delegate an independent review
 
-Confirm the workspace root, model, effort, permitted actions, expected output, and who approves. Keep any read-only restrictions in the task itself. Start a new top-level session once.
+Confirm the workspace root, model, effort, permitted actions, expected output, and who approves. Dispatch with the caller’s current workspace as `cwd`; when dispatch is rejected with candidate workspaces, pick the matching one by `workspaceId` and retry passing that `workspaceId` instead of falling back to a shared parent workspace. Keep any read-only restrictions in the task itself. Start a new top-level session once.
 
 Use `dispatch` with the verified `cwd`, `model`, `permission: "read-only"`, `title: "Project review"`, optional `effort` and a prompt such as “Review the current candidate without editing files. Give evidence for each finding and identify the version reviewed.” For a synchronous workflow, follow the receipt with `wait` using its `sessionId`; a single `wait` accepts at most 1800000 ms, so call it again on the same ID for longer runs.
 

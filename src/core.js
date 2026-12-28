@@ -1,8 +1,8 @@
 import { titleSettings } from './local.js'
 import { interactionGate, questionsOf, answerOf } from './gate.js'
 import { validate } from './tools.js'
-import { realpathSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -17,6 +17,55 @@ function physical(path) {
     return null
   }
 }
+// 派发目标必须是存在的目录：普通文件、不存在或无法 stat 的路径都视为无效。
+function directory(path) {
+  const resolved = physical(path)
+  if (!resolved) return null
+  try {
+    return statSync(resolved).isDirectory() ? resolved : null
+  } catch {
+    return null
+  }
+}
+// 匹配优先级：主目录精确、附加目录精确、主目录祖先、附加目录祖先。
+const RANK = { 'main-exact': 0, 'additional-exact': 1, 'main-ancestor': 2, 'additional-ancestor': 3 }
+// 同一工作区多条命中只保留优先级最高、同级最贴近 target 的一条。
+const nearest = (a, b) =>
+  RANK[a.match] - RANK[b.match] || a.distance - b.distance || b.matchedDirectory.length - a.matchedDirectory.length
+// 候选排序：先按优先级，同为祖先时最近者优先，同级保持注册表顺序。
+const ordered = (a, b) =>
+  RANK[a.match] - RANK[b.match] ||
+  (RANK[a.match] >= RANK['main-ancestor'] ? nearest(a, b) : 0) ||
+  a.index - b.index
+// 每个工作区相对物理路径 target 的最佳命中。路径段边界判断保证 /a/b 不会把 /a/bc 视为子目录；
+// 无法解析为物理路径的主目录或附加目录跳过。
+function locate(list, target) {
+  const hits = []
+  list.forEach((workspace, index) => {
+    const found = []
+    const consider = (kind, dir) => {
+      const matchedDirectory = physical(dir)
+      if (!matchedDirectory) return
+      const rel = relative(matchedDirectory, target)
+      if (rel === '') found.push({ match: kind + '-exact', matchedDirectory, distance: 0 })
+      else if (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
+        found.push({ match: kind + '-ancestor', matchedDirectory, distance: rel.split(sep).length })
+    }
+    consider('main', workspace.workspacePath)
+    for (const dir of workspace.workspaceAdditionalDirectories ?? []) consider('additional', dir)
+    if (found.length) hits.push({ workspace, index, ...found.sort(nearest)[0] })
+  })
+  return hits
+}
+const candidate = ({ workspace, match, matchedDirectory }) => ({
+  workspaceId: workspace.workspaceId,
+  workspaceTitle: workspace.workspaceTitle,
+  workspacePath: workspace.workspacePath,
+  ...('workspaceAdditionalDirectories' in workspace ? { workspaceAdditionalDirectories: workspace.workspaceAdditionalDirectories } : {}),
+  match,
+  matchedDirectory,
+  sessionCount: workspace.sessionCount,
+})
 function check(expected, actual) {
   if (!actual || ['provider', 'model', 'reasoningEffort'].some((k) => expected[k] !== actual[k]))
     throw Error('Cannot verify model and reasoning effort.')
@@ -419,13 +468,29 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
     return result
   }
   const submitting = new Set()
-  const workspaces = () => workspaceRegistry.list().map((workspace) => ({
-    id: workspace.id,
-    path: workspace.defaultEnvironmentId === undefined
+  // 统一的工作区视图。DSH 0.4（存在 defaultEnvironmentId 且 environments.get 可用）始终返回附加目录：
+  // 取环境资源中的目录项，剔除主目录并按首次出现去重；DSH 0.3 省略该字段。sessionCount 排除已归档会话。
+  const workspaces = () => workspaceRegistry.list().map((workspace) => {
+    const modern = workspace.defaultEnvironmentId !== undefined && typeof workspaceRegistry.environments?.get === 'function'
+    const path = workspace.defaultEnvironmentId === undefined
       ? workspace.path
-      : workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId),
-    title: workspace.title,
-  }))
+      : workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)
+    const archived = workspaceRegistry.archivedSessionIds ?? []
+    return {
+      workspaceId: workspace.id,
+      workspaceTitle: workspace.title,
+      workspacePath: path,
+      ...(modern
+        ? {
+          workspaceAdditionalDirectories: (workspaceRegistry.environments.get(workspace.defaultEnvironmentId)?.resources ?? [])
+            .filter((resource) => resource?.kind === 'dir' && typeof resource.path === 'string')
+            .map((resource) => resource.path)
+            .filter((dir, index, all) => dir !== path && all.indexOf(dir) === index),
+        }
+        : {}),
+      sessionCount: (workspace.sessionIds ?? []).filter((id) => !archived.includes(id)).length,
+    }
+  })
 
   const requireRoot = ({ origin }) => {
     if (origin === 'side' || origin === 'subagent') throw Error('Only top-level sessions are supported.')
@@ -637,6 +702,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
     const { cwd, model, effort, prompt, interactionMode, autoHandoff } = input
     const delivery = fresh ? 'queue' : (input.mode ?? 'queue')
     if (!['queue', 'steer'].includes(delivery)) throw Error('Invalid mode.')
+    if (fresh && (input.cwd !== undefined) === (input.workspaceId !== undefined)) throw Error('Specify exactly one of cwd and workspaceId.')
     if (interactionMode !== undefined && !['whaleport', 'desktop'].includes(interactionMode))
       throw Error('Invalid interactionMode.')
     if (autoHandoff !== undefined && typeof autoHandoff !== 'boolean') throw Error('Invalid autoHandoff.')
@@ -656,6 +722,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       requested = prefixed(text(cleanTitle(text(title, 'title')), 'title'), prefix)
     }
     let sessionId = fresh ? undefined : text(input.sessionId, 'sessionId')
+    let workspaceId
     let target
     if (fresh || model !== undefined) {
       const [provider, ...rest] = text(model, 'model').split('/')
@@ -664,10 +731,32 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       target = await verify(llm, target)
     } else if (effort !== undefined) throw Error('Specify model together with effort.')
     if (fresh) {
-      const path = isAbsolute(text(cwd, 'cwd')) && physical(cwd)
-      const matches = workspaces().filter((w) => path && physical(w.path) === path)
-      if (matches.length !== 1) throw Error('Provide an absolute root path matching exactly one DSH workspace.')
-      sessionId = text((await controller.create({ workspaceId: matches[0].id })).sessionId, 'sessionId')
+      if (input.workspaceId) {
+        const id = text(input.workspaceId, 'workspaceId')
+        const match = workspaces().find((w) => w.workspaceId === id)
+        if (!match) throw Error('Unknown DSH workspaceId.')
+        workspaceId = match.workspaceId
+      } else {
+        // 恰好一个工作区以该路径为主目录时直接派发；否则全量召回四层命中并拒绝，不创建会话。
+        const path = isAbsolute(text(cwd, 'cwd')) ? directory(cwd) : null
+        if (!path) throw Error('Provide an absolute existing directory path for cwd.')
+        const hits = locate(workspaces(), path).sort(ordered)
+        const exact = hits.filter((h) => h.match === 'main-exact')
+        if (exact.length === 1) workspaceId = exact[0].workspace.workspaceId
+        else {
+          const candidates = hits.map(candidate)
+          const error = Error(
+            exact.length
+              ? 'Multiple DSH workspaces share this main directory. Retry with workspaceId.'
+              : candidates.length
+                ? 'No DSH workspace uses this path as its main directory. Review matching workspaces and retry with workspaceId.'
+                : 'No DSH workspace covers this path. Register the directory in DSH or run workspaces to inspect available workspaces.',
+          )
+          if (candidates.length) error.workspaces = candidates
+          throw error
+        }
+      }
+      sessionId = text((await controller.create({ workspaceId })).sessionId, 'sessionId')
     }
     if (submitting.has(sessionId)) throw Error('A submission is already in progress.')
     submitting.add(sessionId)
@@ -718,6 +807,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       return {
         sessionId, requestId, status: 'accepted', selection: target, ...details, ...modeOf(sessionId), ...autoOf(sessionId),
         ...(!fresh && delivery === 'steer' ? { mode: 'steer' } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
         ...(settings?.profile ? { profile: settings.profile } : {}),
       }
     } catch (e) {

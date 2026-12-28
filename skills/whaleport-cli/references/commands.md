@@ -14,7 +14,7 @@ Global & built-in commands: `--profile <name>` or `--profile=<name>` (letters, d
 | `models` | None | `--provider ID` (non-empty) |
 | `permissions` | None | `[SESSION]` (top-level session ID; omit for catalog only) |
 | `sessions` | None | `--cwd DIR` (resolved abs workspace path), `--query TEXT` (case-insensitive title substring), `--limit N` (`1`–`100`, default `20`) |
-| `dispatch` | `--model PROVIDER/MODEL`; `--prompt TEXT` or stdin | `--cwd DIR` (default `.`, exact registered root), `--effort ID`, `--permission PRESET` (never `custom`), `--title TEXT` (≤80 UTF-8 bytes w/ prefix), `--client NAME` (required if Client prefix enabled), `--interaction-mode whaleport\|desktop` (default `whaleport`), `--auto-handoff` \| `--no-auto-handoff` (mutex, default on), `--wait`, `--timeout-ms MS` (`1`–`86400000`, default `30000`, w/ `--wait`, mutex `--until-done`), `--until-done` (w/ `--wait`, mutex `--timeout-ms`) |
+| `dispatch` | `--model PROVIDER/MODEL`; `--prompt TEXT` or stdin | `--cwd DIR` (one of two with `--workspace-id`; default `.`; exactly one `main-exact` workspace dispatches directly, otherwise rejected without a session and ranked candidates are printed—retry with `--workspace-id`), `--workspace-id ID` (one of two; exact ID from `workspaces`, `Unknown DSH workspaceId.` if missing), `--effort ID`, `--permission PRESET` (never `custom`), `--title TEXT` (≤80 UTF-8 bytes w/ prefix), `--client NAME` (required if Client prefix enabled), `--interaction-mode whaleport\|desktop` (default `whaleport`), `--auto-handoff` \| `--no-auto-handoff` (mutex, default on), `--wait`, `--timeout-ms MS` (`1`–`86400000`, default `30000`, w/ `--wait`, mutex `--until-done`), `--until-done` (w/ `--wait`, mutex `--timeout-ms`) |
 | `resume` | `SESSION`; `--prompt TEXT` or stdin | `--model PROVIDER/MODEL`, `--effort ID` (requires `--model`), `--permission PRESET` (never `custom`), `--title TEXT` (≤80 UTF-8 bytes), `--client NAME` (required if Client prefix enabled and `--title` set), `--interaction-mode whaleport\|desktop` (default keep memory), `--auto-handoff` \| `--no-auto-handoff` (mutex, default keep old), `--steer` (inject into a running session at the next step), `--wait`, `--timeout-ms MS` (`1`–`86400000`, default `30000`, w/ `--wait`), `--until-done` (w/ `--wait`, mutex `--timeout-ms`) |
 | `configure` | `SESSION` + ≥1 setting | `--permission PRESET` (never `custom`), `--interaction-mode whaleport\|desktop`, `--auto-handoff` \| `--no-auto-handoff` (mutex, keep old), `--model PROVIDER/MODEL` (default effort if `--effort` omitted), `--effort LEVEL` (alone keeps current model) |
 | `stop` | `SESSION` | `--agent CHILD_ID` (interrupt only that subagent without stopping the root or siblings; otherwise top-level cancel keeps queued messages and cascades to active subagents) |
@@ -67,7 +67,7 @@ TASK
 whaleport dispatch --model zai-coding-cn/glm-5.4 --permission read-only --title Review --wait --until-done < task.txt
 ```
 
-- `dispatch` requires `--model`. `--cwd` defaults to the current directory. Relative paths resolve from the caller's directory.
+- `dispatch` requires `--model`. `--cwd` and `--workspace-id` are mutually exclusive; omit both on the CLI and `--cwd` defaults to the current directory (passing `--workspace-id` alone never fills in `cwd`). Relative `--cwd` paths resolve from the caller's directory and then to their physical path: exactly one `main-exact` workspace dispatches directly; otherwise dispatch fails without creating a session and stderr lists the ranked candidates (`workspaceId`, `workspaceTitle`, `workspacePath`, `workspaceAdditionalDirectories` on DSH 0.4, `match`, `matchedDirectory`, `sessionCount`)—retry with `--workspace-id`.
 - Both send commands accept `--prompt TEXT` or read stdin when that option is absent. A quoted heredoc keeps shell variables and backticks literal. Use a file redirect for exact forwarding. Keep the encoded JSON request within 1 MiB.
 - `--effort` requires `--model`. Use an effort ID listed for that route.
 - `--wait` sends once and then waits. `--timeout-ms MS` or `--until-done` applies to the wait only; the two are mutually exclusive.
@@ -175,7 +175,7 @@ JSON
 
 ## Read responses
 
-`workspaces` returns a list of workspaces with `id`, `path`, and optional `title`. Use `path` for `cwd`. A subdirectory may not match a registered root.
+`workspaces` returns one item per workspace: `workspaceId`, `workspaceTitle`, `workspacePath` (physical main directory), `workspaceAdditionalDirectories` (string array; always present on DSH 0.4, `[]` when empty, omitted on DSH 0.3), and `sessionCount` (unarchived sessions). Prefer an exact `--workspace-id` from this list over guessing a path; a subdirectory may not match a registered root.
 
 `models` groups routes by provider. A provider may return `error` instead of a model list. Check each requested provider even if the overall call succeeds. Example values below illustrate the response shape.
 
@@ -185,10 +185,10 @@ JSON
 
 Use the full `model` value as returned. When choosing a new route, omit `effort` to use its default if the user has no preference. When changing effort on resume, also specify the full route. Never silently substitute another model or effort.
 
-`dispatch` and `resume` both return a receipt like this one.
+`dispatch` and `resume` both return a receipt like this one (`workspaceId` is included on `dispatch`).
 
 ```json
-{"sessionId":"session-123","requestId":"request-456","status":"accepted","selection":{"provider":"example","model":"model-a","reasoningEffort":"high"},"permission":"read-only","interactionMode":"whaleport","autoHandoff":true,"profile":"desktop"}
+{"sessionId":"session-123","requestId":"request-456","status":"accepted","selection":{"provider":"example","model":"model-a","reasoningEffort":"high"},"permission":"read-only","interactionMode":"whaleport","autoHandoff":true,"workspaceId":"workspace-123","profile":"desktop"}
 ```
 
 Use `requestId` to identify a submission, `sessionId` for subsequent calls, and `profile` to reopen the session on the same instance after a restart. `selection` shows the session choice checked before sending. A host receipt cannot establish how an upstream provider routed a request.

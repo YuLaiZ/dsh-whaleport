@@ -73,7 +73,7 @@ whaleport workspaces
 whaleport models [--provider ID]
 whaleport permissions [SESSION]
 whaleport sessions [--cwd DIR] [--query TEXT] [--limit N]
-whaleport dispatch --model PROVIDER/MODEL [--cwd DIR] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
+whaleport dispatch --model PROVIDER/MODEL [--cwd DIR | --workspace-id ID] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
 whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--steer] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
 whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--model PROVIDER/MODEL] [--effort LEVEL]
 whaleport stop SESSION [--agent CHILD_ID]
@@ -105,7 +105,15 @@ All 13 operation commands print JSON to `stdout`.
 
 #### `workspaces`
 
-No parameters. Returns the registered DSH workspaces array (`id`, `path`, and optional `title`).
+No parameters. Returns the registered DSH workspaces array, one item per workspace:
+
+| Field | Description |
+| --- | --- |
+| `workspaceId` | Workspace ID (previously `id`). |
+| `workspaceTitle` | Workspace title (previously `title`). |
+| `workspacePath` | Physical path of the workspace main directory (previously `path`). |
+| `workspaceAdditionalDirectories` | String array of additional directories; always returned on DSH 0.4 (host provides `defaultEnvironmentId` and `environments.get`), `[]` when there are none, main directory removed and deduplicated by first occurrence; omitted on DSH 0.3. |
+| `sessionCount` | Number of unarchived sessions (excluding `archivedSessionIds`). |
 
 #### `models`
 
@@ -133,12 +141,15 @@ Lists recent top-level, unarchived sessions of one instance by last activity wit
 
 #### `dispatch`
 
-Creates a new top-level session and submits the task asynchronously. The receipt includes `profile` (the instance that actually took the request) plus `interactionMode`, `autoHandoff`, and `permission`. Reopen the session later with `status` using that `profile` and `sessionId`.
+Creates a new top-level session and submits the task asynchronously. The receipt includes `profile` (the instance that actually took the request) plus `interactionMode`, `autoHandoff`, `permission`, and the `workspaceId` used for this dispatch. Reopen the session later with `status` using that `profile` and `sessionId`.
+
+`--cwd` and `--workspace-id` are mutually exclusive. When both are omitted, the CLI defaults `--cwd` to the current directory; passing `--workspace-id` alone never fills in `cwd`; passing both errors with `Specify exactly one of cwd and workspaceId.`.
 
 | Option | Required | Type / values | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
 | `--model PROVIDER/MODEL` | Yes | Non-empty string | — | Full `provider/model` route returned by `models`. |
-| `--cwd DIR` | No | Path string | Current directory | Relative paths resolve to absolute and must match a registered workspace root (parent directories are not searched). Match the caller's current workspace rather than falling back to a shared parent workspace. |
+| `--cwd DIR` | One of two | Path string | Current directory unless `--workspace-id` is passed | Relative paths resolve to absolute and then to their physical path. When exactly one workspace uses that path as its main directory (`main-exact`), dispatch proceeds directly—even if a parent workspace exists. Otherwise dispatch is rejected without creating a session, and candidates are recalled in full by four-tier priority: `main-exact` → `additional-exact` (exact additional directory) → `main-ancestor` (main-directory ancestor) → `additional-ancestor` (additional-directory ancestor); ancestors sort nearest first, peers keep registry order, and each workspace keeps only its highest-ranked hit. The error carries `workspaces` candidates—pick the right one and retry with `--workspace-id`. When nothing covers the path (0 workspaces) or the path is not an absolute existing directory, the error carries no candidates. Match the caller's current workspace rather than falling back to a shared parent workspace. |
+| `--workspace-id ID` | One of two | Non-empty string | — | Use this exact workspace ID from `workspaces` instead; exclusive with `--cwd`. An unknown ID errors with `Unknown DSH workspaceId.`. |
 | `--effort ID` | No | Non-empty string | Model default | Must be supported by `--model`. |
 | `--permission PRESET` | No | `options[].value` from `permissions` | Host default | Cannot set `custom`. Pass `read-only` explicitly for read-only reviews. |
 | `--title TEXT` | No | Non-empty string | Auto summary | Pins the title and disables automatic summaries; up to 80 UTF-8 bytes including prefix. Receipt includes `title` and `titleTruncated`. |
@@ -300,7 +311,7 @@ All API commands write JSON to `stdout`. `dispatch` and `resume` return immediat
 | Exit code | Meaning and action |
 | --- | --- |
 | `0` | Request succeeded with no actionable errors (such as `accepted`, or `running` / `completed` with empty `runtimeErrors`). Still inspect `status` in the JSON. |
-| `1` | Invalid arguments, stopped service, or connection error. Check `stderr`. If interrupted mid-send, check DSH before retrying. |
+| `1` | Invalid arguments, stopped service, or connection error. Check `stderr`. If interrupted mid-send, check DSH before retrying. When a `dispatch` workspace match is rejected, the first `stderr` line reads `whaleport: <error>` and, when candidates exist, the second line prints a compact JSON candidate array `[...]`; choose the right workspace by its `workspaceId`, `match`, `matchedDirectory`, and `sessionCount`, then retry with `--workspace-id`. |
 | `2` | `status`, `result`, `wait`, or `--wait` (as well as snapshots returned by `stop` or `configure`) returned `status` of `failed`, `unknown`, `timeout`, or `input-required`, or returned a non-empty `runtimeErrors` regardless of `status` (for example, the root turn `completed` while a subagent failed). Read `status` and the error fields from `stdout` and handle accordingly. |
 
 ## Install paths and platform notes

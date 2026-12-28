@@ -13,7 +13,7 @@ With one running instance the CLI selects it automatically. If Desktop and Web b
 
 ## Before sending
 
-**Match the caller's workspace.** Always set `cwd` to the registered DSH workspace matching the caller agent's current workspace/project directory, unless the user explicitly names another target project. Never move up to a shared parent workspace (such as `IdeaProjects`) just to read reference repositories, docs, or avoid cross-directory approvals. If the current workspace is not registered in DSH, tell the user and ask them to add it or confirm an alternative instead of silently falling back to a parent directory.
+**Match the caller's workspace.** Dispatch with `--cwd` set to the caller agent's current workspace/project directory, unless the user explicitly names another target project. When exactly one workspace uses that physical path as its main directory (`main-exact`), dispatch proceeds directly. When dispatch is rejected because several workspaces share that main directory or none uses the path as its main directory, no session is created: inspect stderr for the second-line JSON array of `workspaces` candidates (ranked `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor`, each with `matchedDirectory` and `sessionCount`), pick the correct one, and retry with `--workspace-id`. Never move up to a shared parent workspace (such as `IdeaProjects`) just to read reference repositories, docs, or avoid cross-directory approvals, and never silently fall back to one. If no candidate covers the current workspace, tell the user and ask them to add it or confirm an alternative instead of silently falling back to a parent directory.
 
 **Judge permissions in three steps.** Paths outside the workspace, `/tmp`, Docker, local services, system commands, isolated cross-directory environments and global installs are clues that trigger an evaluation, not proof that `danger-full-access` is needed. Check `permissions` and the target workspace, then: ① if the current preset covers the task, dispatch with the lowest sufficient preset (`read-only` for analysis, review, troubleshooting, lookup and unspecified cases; `workspace-write` only for explicitly authorized workspace edits or write-producing builds and tests); ② if extra approvals may be needed and each can be approved item by item, keep the lowest preset and name who approves, without promising an unattended run; ③ if the task clearly exceeds the preset or must run unattended, use the higher preset only under the user's explicit written authorization, otherwise list the restricted actions and ask first. Stop if the required preset is unavailable. Never silently downgrade and send anyway.
 
@@ -63,7 +63,7 @@ Report reproducible issues with file locations and impact.
 TASK
 ```
 
-Save the JSON receipt (`sessionId`, `profile`, `selection`, `permission`, `interactionMode`, `autoHandoff`). Replace `SESSION` with its `sessionId` in the commands below. Choose the operation that fits the request.
+Save the JSON receipt (`sessionId`, `profile`, `workspaceId`, `selection`, `permission`, `interactionMode`, `autoHandoff`). Replace `SESSION` with its `sessionId` in the commands below. Choose the operation that fits the request.
 
 ```sh
 whaleport status SESSION
@@ -81,7 +81,7 @@ whaleport stop SESSION --agent CHILD_ID
 whaleport resume SESSION --steer --prompt 'Redirect after stopping that subagent.'
 ```
 
-`dispatch` and `resume` return immediately by default. Add `--wait` to print the receipt on stderr and the wait result on stdout. Parse the JSON even on exit code 2. Exit code 1 signals a command error.
+`dispatch` and `resume` return immediately by default. Add `--wait` to print the receipt on stderr and the wait result on stdout. Parse the JSON even on exit code 2. Exit code 1 signals a command error; a rejected workspace match prints the error plus a compact candidate array on stderr, so retry with `--workspace-id` from those candidates.
 
 ## Handle errors and quota exhaustion
 
