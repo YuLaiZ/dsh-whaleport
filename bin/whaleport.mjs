@@ -1,9 +1,21 @@
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { resolveConnection, normalizeProfile, install } from '../src/local.js'
 import { validate } from '../src/tools.js'
 import pkg from '../package.json' with { type: 'json' }
+
+const STDIN_LIMIT = 1024 * 1024
+async function readStdin() {
+  const chunks = []
+  let total = 0
+  for await (const chunk of process.stdin) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+    total += buf.length
+    if (total > STDIN_LIMIT) throw Error('Input on stdin exceeds 1 MiB.')
+    chunks.push(buf)
+  }
+  return Buffer.concat(chunks, total).toString('utf8')
+}
 
 function parseJSON(value, source) {
   try {
@@ -249,7 +261,7 @@ Notes:
     if (input.stdin) {
       if (process.stdin.isTTY) throw Error('Pipe a JSON object on stdin when using --stdin.')
       delete input.stdin
-      const body = parseJSON(readFileSync(0, 'utf8'), 'on stdin')
+      const body = parseJSON(await readStdin(), 'on stdin')
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw Error('Expected a JSON object.')
       if (positionals.length && Object.hasOwn(body, 'sessionId') && body.sessionId !== input.sessionId)
         throw Error('Conflicting sessionId.')
@@ -272,7 +284,7 @@ Notes:
   if (name === 'wait') Object.assign(input, timing, long)
   if (send && input.prompt === undefined) {
     if (process.stdin.isTTY) throw Error('Provide --prompt or pipe the task on stdin.')
-    input.prompt = readFileSync(0, 'utf8')
+    input.prompt = await readStdin()
   }
   let resolvedProfile = profile
   const invoke = (tool, args) => call(tool, args, undefined, 'cli', resolvedProfile, (selected) => {

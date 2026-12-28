@@ -157,7 +157,7 @@ Creates a new top-level session and submits the task asynchronously. The receipt
 | `--client NAME` | Conditional | Non-empty string | — | Prefix defaults to `[WPort]` in fixed order WPort → Client → Method. Required when the Client prefix is enabled. With all three selected, `--client Codex` produces `[WPort][Codex][CLI]`. |
 | `--interaction-mode` | No | `whaleport` \| `desktop` | `whaleport` | Routes future approvals and questions; `desktop` means the DSH interface for this instance. |
 | `--auto-handoff` / `--no-auto-handoff` | No | Boolean flags (mutually exclusive) | `--auto-handoff` | Hands an unclaimed `whaleport` interaction to the DSH interface for this instance after 60 seconds. Only a `wait` returning that interaction stops the timer; `status`, `result`, `sessions`, and `progress` stay read-only. Pass `--no-auto-handoff` when only the main agent may handle interactions. |
-| `--prompt TEXT` | Conditional | UTF-8 string | Read from `stdin` | Omit to pass task text via pipe or here-document. Errors if omitted and `stdin` is a TTY. |
+| `--prompt TEXT` | Conditional | UTF-8 string | Read from `stdin` | Omit to pass task text via pipe or here-document. Errors if omitted and `stdin` is a TTY, or if `stdin` exceeds 1 MiB (before sending a request). |
 | `--wait` | No | Boolean flag | `false` | Writes receipt to `stderr`, then waits and writes result to `stdout`. |
 | `--timeout-ms MS` | No | Integer `1`–`86,400,000` | `30,000` | Requires `--wait`; up to 24 hours total, mutually exclusive with `--until-done`. The CLI waits up to 240 seconds per slice and continues automatically (HTTP and MCP keep a 30-minute limit per request). |
 | `--until-done` | No | Boolean flag | `false` | Requires `--wait`; mutually exclusive with `--timeout-ms`. Waits without time limit until the session settles, needs input, or reports a runtime error. |
@@ -177,7 +177,7 @@ Appends a message to an idle, unarchived top-level session (or pass `--steer` to
 | `--interaction-mode` | No | `whaleport` \| `desktop` | Keep in-memory route | Lost after plugin reload; pass again when it matters. |
 | `--auto-handoff` / `--no-auto-handoff` | No | Boolean flags (mutually exclusive) | Keep old value | Explicit flag overrides the previous value. |
 | `--steer` | No | Boolean flag | `false` | Maps to `mode: "steer"`; lets you inject a correction into a `running` session (including while sibling subagents run). `input-required` and root-session retrying states are still rejected (subagent retries do not block steering). |
-| `--prompt TEXT` | Conditional | UTF-8 string | Read from `stdin` | Omit to read from `stdin`. Errors if omitted and `stdin` is a TTY. |
+| `--prompt TEXT` | Conditional | UTF-8 string | Read from `stdin` | Omit to read from `stdin`. Errors if omitted and `stdin` is a TTY, or if `stdin` exceeds 1 MiB (before sending a request). |
 | `--wait` | No | Boolean flag | `false` | Prints receipt on `stderr`, then waits and prints result on `stdout`. |
 | `--timeout-ms MS` | No | Integer `1`–`86,400,000` | `30,000` | Requires `--wait`; mutually exclusive with `--until-done`. |
 | `--until-done` | No | Boolean flag | `false` | Requires `--wait`; mutually exclusive with `--timeout-ms`. |
@@ -278,7 +278,7 @@ On `input-required`, inspect `pendingDetails` and use the root session ID. For `
 | `--answers-json JSON` | One action | JSON array string | — | Array of answers covering each question `id` once. |
 | `--cancel` | One action | Boolean flag | — | Cancel a blocking question. |
 | `--handoff-to-desktop` | One action | Boolean flag | — | Transfer this interaction to the DSH interface for this instance once. |
-| `--stdin` | No | Boolean flag | `false` | Merge a JSON object from `stdin`, overriding matching options; errors if `stdin` is a TTY. |
+| `--stdin` | No | Boolean flag | `false` | Merge a JSON object from `stdin`, overriding matching options; errors if `stdin` is a TTY or exceeds 1 MiB (before sending a request). |
 
 ## Common examples
 

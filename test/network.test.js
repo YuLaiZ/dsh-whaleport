@@ -39,6 +39,7 @@ async function cli(args, stdin = '', expectedCode = 0) {
     err = ''
   cp.stdout.on('data', (b) => (out += b))
   cp.stderr.on('data', (b) => (err += b))
+  cp.stdin.on('error', () => {})
   cp.stdin.end(stdin)
   const [code] = await once(cp, 'close')
   assert.equal(code, expectedCode, err)
@@ -1284,7 +1285,7 @@ test('CLI 帮助说明 --workspace-id 与 --cwd 互斥且不含汉字', () => {
   assert.doesNotMatch(help, /\p{Script=Han}/u)
 })
 
-test('sessions 经 HTTP、MCP 与 CLI 透传 workspaceId', async (t) => {
+test('sessions 经 HTTP、MCP 与 CLI 透传 workspaceId，未知路由返回 404，CLI 拒绝超过 1 MiB 的 stdin', async (t) => {
   const shared = process.cwd()
   const h = environmentHost([
     { id: 'ws-a', title: 'Alpha', path: shared, sessionIds: ['s-a'] },
@@ -1295,7 +1296,13 @@ test('sessions 经 HTTP、MCP 与 CLI 透传 workspaceId', async (t) => {
     { sessionId: 's-b', cwd: shared, running: false, updatedAt: 1, projections: { values: { title: 'B' } } },
   )
   const api = operations(h.ctx)
-  const entry = service(api)
+  let requests = 0
+  const wrapped = {
+    ...api,
+    dispatch: (...args) => { requests++; return api.dispatch(...args) },
+    respond: (...args) => { requests++; return api.respond(...args) },
+  }
+  const entry = service(wrapped)
   t.after(() => entry.dispose())
   await entry.ready
   const { port } = await entry.update({ action: 'random' })
@@ -1304,6 +1311,15 @@ test('sessions 经 HTTP、MCP 与 CLI 透传 workspaceId', async (t) => {
   const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + read().token }
   const post = (path, body) => fetch(url + path, { method: 'POST', headers, body: JSON.stringify(body) })
 
+  // 未知路由返回 404 且不读取请求体，已知操作参数错误仍返回 400。
+  for (const path of ['/v1/unknown', '/unknown', '/v1/']) {
+    const res = await post(path, {})
+    assert.equal(res.status, 404, path)
+    assert.deepEqual(await res.json(), { error: 'Unknown operation.' })
+  }
+  const largeUnknown = await post('/v1/unknown', { pad: 'x'.repeat(2 * 1024 * 1024) })
+  assert.equal(largeUnknown.status, 404)
+  assert.deepEqual(await largeUnknown.json(), { error: 'Unknown operation.' })
   const invalid = await post('/v1/sessions', { cwd: shared, workspaceId: 'ws-a' })
   assert.equal(invalid.status, 400)
   assert.match((await invalid.json()).error, /at most one of cwd and workspaceId/)
@@ -1328,4 +1344,10 @@ test('sessions 经 HTTP、MCP 与 CLI 透传 workspaceId', async (t) => {
   const cliOk = await cli(['sessions', '--workspace-id', 'ws-b'])
   assert.deepEqual(cliOk.sessions.map((s) => [s.sessionId, s.workspaceId]), [['s-b', 'ws-b']])
   assert.match(await cli(['sessions', '--cwd', '.', '--workspace-id', 'ws-b'], '', 1), /at most one of cwd and workspaceId/)
+
+  // CLI stdin 超过 1 MiB 提前拒绝且不发 HTTP 请求。
+  const oversized = 'x'.repeat(1024 * 1024 + 1)
+  assert.match(await cli(['dispatch', '--model', task.model], oversized, 1), /Input on stdin exceeds 1 MiB\./)
+  assert.match(await cli(['respond', 's-a', '--stdin'], oversized, 1), /Input on stdin exceeds 1 MiB\./)
+  assert.equal(requests, 0)
 })

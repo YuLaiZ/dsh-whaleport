@@ -941,3 +941,53 @@ for (const [profile, label] of [['desktop', 'Desktop'], ['web', 'Web']]) {
     assert.match(page(), /handled in the DSH interface for this instance\./)
   })
 }
+
+test('设置页错误文案中译覆盖 backend 设置接口抛出的全部已知英文错误', () => {
+  const client = readFileSync('src/client.js', 'utf8')
+  const index = readFileSync('src/index.js', 'utf8')
+  const local = readFileSync('src/local.js', 'utf8')
+  const start = client.indexOf('const errors = new Map(')
+  const end = client.indexOf('const css = `')
+  assert.ok(start > 0 && end > start, 'failed to locate errors map in src/client.js')
+  const translate = vm.runInNewContext(client.slice(start, end) + '\nchineseError')
+  const expected = [
+    'Only the local settings page can access these settings.',
+    'The service has been unloaded.',
+    'Cannot read the connection settings. Start the service to rebuild them, then update client tokens.',
+    'Enter a whole number from 1 to 65535.',
+    'Invalid title prefix settings.',
+    'Unknown settings action.',
+    'Unknown component.',
+    'Cannot find the DSH Node.js runtime.',
+    'Expected application/json.',
+    'The request exceeds 1 MiB.',
+    'Invalid JSON.',
+    'The target already exists or cannot be checked. Inspect /tmp/example',
+    'Failed to update user PATH: access denied',
+  ]
+  for (const msg of expected) {
+    const out = translate(msg)
+    assert.notEqual(out, msg, `missing zh translation for: ${msg}`)
+    assert.match(out, /\p{Script=Han}/u, `translation lacks Chinese text for: ${msg}`)
+  }
+  // 静态核对：src/index.js 中抛出的固定英文错误句与 src/local.js 设置相关错误均在 expected 中登记。
+  const indexMessages = new Set()
+  for (const [, msg] of index.matchAll(/(?:throw Error|error = )\('([^']+)'\)/g)) {
+    if (msg !== 'Unknown operation.') indexMessages.add(msg)
+  }
+  for (const [, msg] of index.matchAll(/return json\(res, 403, \{ error: '([^']+)' \}\)/g)) {
+    if (msg.includes('settings page')) indexMessages.add(msg)
+  }
+  for (const msg of indexMessages) {
+    assert.ok(expected.includes(msg), `untracked settings error in src/index.js: ${msg}`)
+  }
+  for (const msg of [
+    'Invalid title prefix settings.',
+    'Unknown component.',
+    'Cannot find the DSH Node.js runtime.',
+    'The target already exists or cannot be checked. Inspect ',
+    'Failed to update user PATH: ',
+  ]) {
+    assert.ok(local.includes(msg), `missing expected local.js message fragment: ${msg}`)
+  }
+})

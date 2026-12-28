@@ -1,25 +1,45 @@
 import { createServer } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
-import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { once } from 'node:events'
 import { connectionPath, normalizeProfile, home, install, links, readConnection, refreshShim, runtimeNode, titleDefaults, titleSettings, uninstall, validPort } from './local.js'
 import { operations } from './core.js'
-import { validate } from './tools.js'
+import { tools, validate } from './tools.js'
 import mcp from './mcp.cjs'
 
 const loopback = '127.0.0.1'
+const knownOperations = new Set(tools.map((t) => t.name))
 const secret = () => randomBytes(32).toString('hex')
+const pauseBuf = new Int32Array(new SharedArrayBuffer(4))
+const defaultPause = (ms) => { Atomics.wait(pauseBuf, 0, 0, ms) }
 function authorized(req, token) {
   const supplied = Buffer.from(req.headers.authorization ?? '')
   const expected = Buffer.from('Bearer ' + token)
   return supplied.length === expected.length && timingSafeEqual(supplied, expected)
 }
+// dispose() 需同步落盘且保存低频；Windows 偶发文件锁时最多同步重试 4 次（累计 ≤ 150ms）。
+export function replaceFile(source, target, { platform = process.platform, rename = renameSync, wait = defaultPause } = {}) {
+  const delays = [15, 30, 45, 60]
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rename(source, target)
+      return
+    } catch (e) {
+      if (platform === 'win32' && (e.code === 'EPERM' || e.code === 'EACCES') && attempt < delays.length) {
+        wait(delays[attempt])
+        continue
+      }
+      try { unlinkSync(source) } catch {}
+      throw e
+    }
+  }
+}
 function saveConnection(connection, conf) {
   mkdirSync(dirname(connection), { recursive: true, mode: 0o700 })
   const tmp = connection + '.' + randomBytes(6).toString('hex')
   writeFileSync(tmp, JSON.stringify(conf), { flag: 'wx', mode: 0o600 })
-  renameSync(tmp, connection)
+  replaceFile(tmp, connection)
 }
 async function listen(server, port) {
   server.listen(port, loopback)
@@ -99,11 +119,15 @@ export function service(api, logger = console, options = {}) {
         return json(res, 403, { error: 'Only local non-browser requests are supported.' })
       if (!authorized(req, conf.token)) return json(res, 401, { error: 'Invalid token.' })
       if (req.method !== 'POST') return json(res, 405, { error: 'Expected POST.' })
+      let name
+      if (req.url !== '/mcp') {
+        name = /^\/v1\/([a-z]+)$/.exec(req.url)?.[1]
+        if (!name || !knownOperations.has(name)) return json(res, 404, { error: 'Unknown operation.' })
+      }
       const body = await read(req)
       if (!authorized(req, conf.token) || abort.signal.aborted)
         return json(res, 401, { error: 'Token expired.' })
       if (req.url === '/mcp') return await mcp.http(req, res, body, call)
-      const name = /^\/v1\/([a-z]+)$/.exec(req.url)?.[1]
       validate(name, body)
       json(res, 200, await call(name, body))
     } catch (e) {

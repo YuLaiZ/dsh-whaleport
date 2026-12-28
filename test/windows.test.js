@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveComponentPaths, renderShim, editWindowsUserPath } from '../src/local.js'
+import { replaceFile } from '../src/index.js'
 
 test('Windows 使用托管 cmd，源为 ESM，三个 Skill 仍安装到用户共享目录', () => {
   const root = String.raw`D:\安装路径\Whale Port`
@@ -90,5 +91,74 @@ test('托管入口保留参数、标准输入、退出码，不依赖 PATH', (t)
     assert.ifError(redir.error)
     assert.equal(redir.status, 7, redir.stderr)
     assert.deepEqual(JSON.parse(redir.stdout), { args, input })
+  }
+})
+
+test('replaceFile 在 Windows 偶发 EPERM/EACCES 时重试，失败或非 Windows 时清理临时文件', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'whale-replace-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const makePair = (name) => {
+    const source = join(dir, name + '.tmp')
+    const target = join(dir, name + '.json')
+    writeFileSync(source, 'data')
+    return { source, target }
+  }
+  const fail = (code) => Object.assign(Error(code), { code })
+
+  // Windows 下前两次分别抛出 EPERM 与 EACCES，第三次成功。
+  {
+    const { source, target } = makePair('retry-ok')
+    const waits = []
+    let calls = 0
+    replaceFile(source, target, {
+      platform: 'win32',
+      wait: (ms) => waits.push(ms),
+      rename: (src, dst) => {
+        calls++
+        if (calls === 1) throw fail('EPERM')
+        if (calls === 2) throw fail('EACCES')
+        renameSync(src, dst)
+      },
+    })
+    assert.equal(calls, 3)
+    assert.deepEqual(waits, [15, 30])
+    assert.equal(existsSync(source), false)
+    assert.equal(existsSync(target), true)
+  }
+
+  // Windows 超过重试上限后抛出最后一次错误并清理临时文件。
+  {
+    const { source, target } = makePair('retry-fail')
+    const waits = []
+    let calls = 0
+    assert.throws(
+      () => replaceFile(source, target, {
+        platform: 'win32',
+        wait: (ms) => waits.push(ms),
+        rename: () => { calls++; throw fail('EPERM') },
+      }),
+      { code: 'EPERM' },
+    )
+    assert.equal(calls, 5)
+    assert.deepEqual(waits, [15, 30, 45, 60])
+    assert.equal(existsSync(source), false)
+  }
+
+  // 非 Windows 遇到 EPERM 不重试，直接报错并清理临时文件。
+  {
+    const { source, target } = makePair('posix-fail')
+    const waits = []
+    let calls = 0
+    assert.throws(
+      () => replaceFile(source, target, {
+        platform: 'linux',
+        wait: (ms) => waits.push(ms),
+        rename: () => { calls++; throw fail('EPERM') },
+      }),
+      { code: 'EPERM' },
+    )
+    assert.equal(calls, 1)
+    assert.deepEqual(waits, [])
+    assert.equal(existsSync(source), false)
   }
 })

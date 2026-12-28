@@ -36,7 +36,7 @@ Global & built-in commands: `--profile <name>` or `--profile=<name>` (letters, d
 | Action (pick 1) | `--answers-json JSON` | Array of `{id, selected?, custom?}` with unique `id` |
 | Action (pick 1) | `--cancel` | Cancel a blocking question |
 | Action (pick 1) | `--handoff-to-desktop` | One-way handoff to this DSH instance UI |
-| Override | `--stdin` | Merge JSON object from stdin over flags (errors if TTY) |
+| Override | `--stdin` | Merge JSON object from stdin over flags (errors if TTY or over 1 MiB before sending) |
 
 ## Discover workspaces, models and sessions
 
@@ -68,7 +68,7 @@ whaleport dispatch --model zai-coding-cn/glm-5.4 --permission read-only --title 
 ```
 
 - `dispatch` requires `--model`. `--cwd` and `--workspace-id` are mutually exclusive; omit both on the CLI and `--cwd` defaults to the current directory (passing `--workspace-id` alone never fills in `cwd`). Relative `--cwd` paths resolve from the caller's directory and then to their physical path: exactly one `main-exact` workspace dispatches directly; otherwise dispatch fails without creating a session and stderr lists the ranked candidates (`workspaceId`, `workspaceTitle`, `workspacePath`, `workspaceAdditionalDirectories` on DSH 0.4, `match`, `matchedDirectory`, `sessionCount`)—retry with `--workspace-id`.
-- Both send commands accept `--prompt TEXT` or read stdin when that option is absent. A quoted heredoc keeps shell variables and backticks literal. Use a file redirect for exact forwarding. Keep the encoded JSON request within 1 MiB.
+- Both send commands accept `--prompt TEXT` or read stdin when that option is absent. A quoted heredoc keeps shell variables and backticks literal. Use a file redirect for exact forwarding. Inputs on stdin over 1 MiB error before sending a request, and the encoded JSON request must stay within 1 MiB.
 - `--effort` requires `--model`. Use an effort ID listed for that route.
 - `--wait` sends once and then waits. `--timeout-ms MS` or `--until-done` applies to the wait only; the two are mutually exclusive.
 

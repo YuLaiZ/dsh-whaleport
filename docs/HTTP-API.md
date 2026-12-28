@@ -532,8 +532,9 @@ HTTP 返回 `200` 时仍需检查 JSON 中的业务 `status` 或模型分组的 
 
 | HTTP 状态码 / 现象 | 常见原因与处理方式 |
 | --- | --- |
-| `400` | 操作名有误、参数校验失败、请求体超过 1 MiB、会话不可用或宿主报错。`dispatch` 工作区匹配被拒时返回 `{"error":"…","workspaces":[...]}`，候选按 `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` 排序，每条含 `workspaceId`、`workspaceTitle`、`workspacePath`、`workspaceAdditionalDirectories`（DSH 0.4 始终含，DSH 0.3 省略）、`match`、`matchedDirectory`（始终返回）与 `sessionCount`；无候选或路径非法时仅返回 `{"error":"…"}`。若 `dispatch` 新建会话后选模或投递失败，DSH 可能留下空会话，先按错误信息中的会话 ID 核实后再决定是否重试。 |
+| `400` | 参数校验失败、请求体超过 1 MiB、会话不可用或宿主报错。`dispatch` 工作区匹配被拒时返回 `{"error":"…","workspaces":[...]}`，候选按 `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` 排序，每条含 `workspaceId`、`workspaceTitle`、`workspacePath`、`workspaceAdditionalDirectories`（DSH 0.4 始终含，DSH 0.3 省略）、`match`、`matchedDirectory`（始终返回）与 `sessionCount`；无候选或路径非法时仅返回 `{"error":"…"}`。若 `dispatch` 新建会话后选模或投递失败，DSH 可能留下空会话，先按错误信息中的会话 ID 核实后再决定是否重试。 |
 | `401` | 访问令牌无效或已在设置页重新生成，请重新读取最新令牌。 |
 | `403` | `Host` 不是精确的 `127.0.0.1:端口`，或请求携带了 `Origin` 头（不支持浏览器请求）。 |
+| `404` | 未知路径或操作名（返回 `{"error":"Unknown operation."}`）。 |
 | `405` | 请求方法不是 `POST`。 |
 | 连接失败 / 超时 | 核对设置页当前运行端口与服务状态；连接文件损坏时，在设置页重新启动服务即可重建配置（之后需同步更新客户端令牌）。若提交请求时未收到回执就断连，先到该实例的 DSH 界面核实是否已投递再决定是否重发。 |

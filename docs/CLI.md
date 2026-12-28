@@ -157,7 +157,7 @@ whaleport mcp [--profile NAME]
 | `--client NAME` | 条件必填 | 非空字符串 | — | 标题前缀默认加 `[WPort]`，顺序固定为「WPort → 客户端 → 接入方式」；开启并勾选「客户端」时必填。全选并传 `Codex` 显示 `[WPort][Codex][CLI]`。 |
 | `--interaction-mode` | 否 | `whaleport` \| `desktop` | `whaleport` | 控制后续审批和提问归属；`desktop` 表示当前 DSH 实例界面。 |
 | `--auto-handoff` / `--no-auto-handoff` | 否 | 布尔开关（互斥） | `--auto-handoff` | 控制 `whaleport` 模式下无人领取的交互是否在 60 秒后自动转交当前实例的 DSH 界面。只有 `wait` 返回该交互才会停止计时；`status`、`result`、`sessions`、`progress` 保持只读。用户要求只能由主 Agent 处理时传 `--no-auto-handoff`。 |
-| `--prompt TEXT` | 条件必填 | UTF-8 字符串 | 从 `stdin` 读取 | 省略时可通过管道或 here-document 传入任务文本；未提供且 `stdin` 为 TTY 时报错。 |
+| `--prompt TEXT` | 条件必填 | UTF-8 字符串 | 从 `stdin` 读取 | 省略时可通过管道或 here-document 传入任务文本；未提供且 `stdin` 为 TTY 时报错，超过 1 MiB 时直接报错且不发请求。 |
 | `--wait` | 否 | 布尔开关 | `false` | 先向 `stderr` 输出接收回执，等待结束后向 `stdout` 输出等待结果。 |
 | `--timeout-ms MS` | 否 | 整数 `1`–`86400000` | `30000` | 仅可配合 `--wait`，最长 24 小时；与 `--until-done` 互斥。CLI 按单段最多 240 秒分片续等（HTTP/MCP 单次上限仍为 30 分钟）。 |
 | `--until-done` | 否 | 布尔开关 | `false` | 仅可配合 `--wait`，与 `--timeout-ms` 互斥；不限时长，一直等到会话收工、需要交互或出现需关注的错误。 |
@@ -177,7 +177,7 @@ whaleport mcp [--profile NAME]
 | `--interaction-mode` | 否 | `whaleport` \| `desktop` | 保留内存旧值 | 插件重载后内存路由丢失，关心归属时请显式传入。 |
 | `--auto-handoff` / `--no-auto-handoff` | 否 | 布尔开关（互斥） | 保留内存旧值 | 显式传入则覆盖旧值。 |
 | `--steer` | 否 | 布尔开关 | `false` | 映射为 `mode: "steer"`；允许在会话 `running`（含兄弟子代理运行中）时向主会话插队纠偏（`input-required` 与根会话自身重试期仍拒绝，子代理重试不拦截）。 |
-| `--prompt TEXT` | 条件必填 | UTF-8 字符串 | 从 `stdin` 读取 | 省略时从 `stdin` 读取任务文本；未提供且 `stdin` 为 TTY 时报错。 |
+| `--prompt TEXT` | 条件必填 | UTF-8 字符串 | 从 `stdin` 读取 | 省略时从 `stdin` 读取任务文本；未提供且 `stdin` 为 TTY 时报错，超过 1 MiB 时直接报错且不发请求。 |
 | `--wait` | 否 | 布尔开关 | `false` | 先向 `stderr` 输出回执，再等待并返回结果。 |
 | `--timeout-ms MS` | 否 | 整数 `1`–`86400000` | `30000` | 仅可配合 `--wait`，与 `--until-done` 互斥。 |
 | `--until-done` | 否 | 布尔开关 | `false` | 仅可配合 `--wait`，与 `--timeout-ms` 互斥。 |
@@ -278,7 +278,7 @@ flowchart TD
 | `--answers-json JSON` | 动作单选 | JSON 数组字符串 | — | 答案数组，按 `questions` 的 `id` 每题答一次。 |
 | `--cancel` | 动作单选 | 布尔开关 | — | 取消阻塞提问。 |
 | `--handoff-to-desktop` | 动作单选 | 布尔开关 | — | 将当前交互单向转交至当前实例的 DSH 界面。 |
-| `--stdin` | 否 | 布尔开关 | `false` | 从管道读取 JSON 对象并覆盖同名参数；`stdin` 为 TTY 时报错。 |
+| `--stdin` | 否 | 布尔开关 | `false` | 从管道读取 JSON 对象并覆盖同名参数；`stdin` 为 TTY 或超过 1 MiB 时直接报错且不发请求。 |
 
 ## 常用命令示例
 
