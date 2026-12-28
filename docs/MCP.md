@@ -103,7 +103,7 @@
 | `workspaces` | 列出已登记的工作区 | 无 | 无 |
 | `models` | 列出模型路由与支持的推理强度 | 无 | `provider` |
 | `permissions` | 列出权限预设目录，可选查询会话当前权限 | 无 | `sessionId` |
-| `sessions` | 按最近活动轻量列出顶层未归档会话 | 无 | `cwd`, `query`, `limit` |
+| `sessions` | 按最近活动轻量列出顶层未归档会话 | 无 | `cwd`, `workspaceId`, `query`, `limit` |
 | `dispatch` | 新建顶层会话并异步提交任务 | `cwd` / `workspaceId`（二选一）, `model`, `prompt` | `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
 | `resume` | 向空闲顶层会话追加新指令，或用 `mode: steer` 向运行中会话插队纠偏 | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff`, `mode` |
 | `configure` | 运行态修改权限、交互归属、自动转交、模型或推理强度 | `sessionId` + 以下至少一项 | `permission`, `interactionMode`, `autoHandoff`, `model`, `effort` |
@@ -134,11 +134,12 @@
 
 #### `sessions`
 
-按最近活动倒序返回 `{"sessions":[...]}`，不激活冷会话。每项含 `sessionId`、`title`、`cwd`、`running`（宿主根回合布尔值，不等于聚合 `status`）、`updatedAt`，以及内存中尚存的 `interactionMode` / `autoHandoff` 和已挂载会话的 `permission`。
+按最近活动倒序返回 `{"sessions":[...]}`，不激活冷会话。每项含 `sessionId`、`title`、`cwd`、可用时的 `workspaceId`、`running`（宿主根回合布尔值，不等于聚合 `status`）、`updatedAt`，以及内存中尚存的 `interactionMode` / `autoHandoff` 和已挂载会话的 `permission`。
 
 | 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `cwd` | 否 | 非空字符串 | 不筛选 | 须为会话工作区的绝对根目录路径。 |
+| `cwd` | 否 | 非空字符串 | 不筛选 | 须为会话工作区的绝对根目录路径；与 `workspaceId` 互斥。 |
+| `workspaceId` | 否 | 非空字符串 | 不筛选 | `workspaces` 返回的精确工作区 ID；与 `cwd` 互斥，不存在时报 `Unknown DSH workspaceId.`。 |
 | `query` | 否 | 非空字符串 | 不筛选 | 对标题做大小写不敏感子串匹配。 |
 | `limit` | 否 | 整数 `1`–`100` | `20` | 最多返回的会话数。 |
 

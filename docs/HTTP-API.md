@@ -85,7 +85,7 @@ print(call("models"))
 | `workspaces` | `{}` | 工作区数组，每项含 `workspaceId`、`workspaceTitle`、`workspacePath`、DSH 0.4 下的 `workspaceAdditionalDirectories` 与 `sessionCount` |
 | `models` | `[provider]` | 按 `provider` 分组的数组；每组含 `models` 或 `error`，每个模型含 `model`、`efforts` 及可选 `defaultEffort` |
 | `permissions` | `[sessionId]` | 预设目录与可选的会话权限 |
-| `sessions` | `[cwd], [query], [limit]` | 按最近活动排列的顶层会话轻量摘要，不激活冷会话 |
+| `sessions` | `[cwd \| workspaceId], [query], [limit]` | 按最近活动排列的顶层会话轻量摘要，不激活冷会话 |
 | `dispatch` | `cwd` 或 `workspaceId`（二选一）, `model, prompt, [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | 新建独立顶层会话并返回接收回执（含命中的 `workspaceId`）；工作区匹配被拒时不创建会话并按优先级返回候选 |
 | `resume` | `sessionId, prompt, [model], [effort], [permission], [title], [client], [interactionMode], [autoHandoff], [mode]` | 向空闲、未归档的顶层会话追加消息，或用 `mode: steer` 向运行中会话插队纠偏 |
 | `configure` | `sessionId`, `permission` / `interactionMode` / `autoHandoff` / `model` / `effort` 至少一项 | 运行态改配置后的生效值（含会话已记录的 `selection`）与最新快照 |
@@ -101,7 +101,7 @@ print(call("models"))
 - **`model` 与 `effort`**：`model` 须使用 `models` 返回的完整 `provider/model` 路径；在 `dispatch` 与 `resume` 中传 `effort` 时必须同时传 `model`。`dispatch` 省略 `effort` 时会按模型默认值校验；`resume` 两者都省略时则沿用当前会话的选择。`configure` 可单独传 `effort` 以沿用会话当前模型（会话尚无模型记录时返回 HTTP 400），仅传 `model` 时回落至该模型默认强度。
 - **发送前核验**：码头会在派发前核对宿主模型目录、解析后的配置与会话当前选择，任意一项无法确认都会直接报错拒绝发送（注：本机无法预知上游模型供应商内部路由故障）。
 - **`autoHandoff`**：布尔值，控制 `whaleport` 模式下无人领取的交互是否在 60 秒后自动转交当前实例的 DSH 界面。新建默认 `true`；`resume` 与 `configure` 省略时保留旧值，显式传入则覆盖。`desktop` 模式无需计时。
-- **`limit`**：`sessions` 的 `limit` 取值 `1`–`100`，默认 `20`；`progress` 的 `limit` 取值 `1`–`50`，默认 `10`。`sessions` 的 `cwd` 须为会话工作区的绝对路径，`query` 对标题做大小写不敏感匹配；`progress` 的 `sinceCursor` 为非负整数。
+- **`limit`**：`sessions` 的 `limit` 取值 `1`–`100`，默认 `20`；`progress` 的 `limit` 取值 `1`–`50`，默认 `10`。`sessions` 的 `cwd` 与 `workspaceId` 最多传一个（`cwd` 须为会话工作区的绝对路径，`workspaceId` 为 `workspaces` 返回的精确 ID），`query` 对标题做大小写不敏感匹配；`progress` 的 `sinceCursor` 为非负整数。
 
 ### 逐操作请求参数明细
 
@@ -126,7 +126,8 @@ print(call("models"))
 
 | 字段 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `cwd` | 否 | 非空字符串 | 不筛选 | 须等于会话工作区的绝对路径。 |
+| `cwd` | 否 | 非空字符串 | 不筛选 | 须等于会话工作区的绝对路径；与 `workspaceId` 互斥。 |
+| `workspaceId` | 否 | 非空字符串 | 不筛选 | `workspaces` 返回的精确工作区 ID；与 `cwd` 互斥，不存在时返回 `Unknown DSH workspaceId.`。 |
 | `query` | 否 | 非空字符串 | 不筛选 | 对标题做大小写不敏感子串匹配。 |
 | `limit` | 否 | 整数 `1`–`100` | `20` | 最多返回的会话数量。 |
 
@@ -292,7 +293,7 @@ sequenceDiagram
 
 - `configure` 接受 `sessionId` 加 `permission`、`interactionMode`、`autoHandoff`、`model`、`effort` 中至少一项（都不传返回 HTTP 400）。执行顺序：校验会话、预设与模型路由（`model` 须在目录内，`effort` 须受目标或当前模型支持；任一失败立即短路，不改权限、不切交互模式、不改自动转交、不转交挂起项）→ 应用权限并核实（失败则立即终止）→ 写入模型选择（`agent.model.select`，写入根会话 `model/selection`，不改全局默认）→ 更新 `interactionMode` 与 `autoHandoff` → 若切到 `desktop`，把该会话下全部 WhalePort 挂起项一次性转交（不受 `autoHandoff` 限制）。返回 `sessionId`、生效的 `permission` / `interactionMode` / `autoHandoff`、会话已记录的 `selection`（只要会话存在当前模型即附带；表示已记录的选择，运行中或等待审批时下一 step 生效，空闲时下次 `resume` 生效，不打断正在进行的请求或同一 step 内的重试——重试期要立即换模型仍需先 `stop` 再 `resume`）、`handedOffCount` 和最新快照。切回 `whaleport` 只接管后续新交互，已在界面弹出的旧请求留在原处；改权限不会自动放行已挂起的请求，之后请重新查看 `pendingDetails`（若挂起的是 PTC `run_code` 工具审批，DSH 宿主切换沙箱模式时可能直接中止原工具调用）。`permission` 随 DSH 会话持久化且仅作用于目标根会话，不改全局默认，也不承诺同步修改已存在的子代理；`interactionMode` 与 `autoHandoff` 仅存于 WhalePort 内存。
 - `stop` 接受 `sessionId` 和可选的 `agentId`，默认取消当前活跃的根回合（保留排队消息）并向活跃后代子代理（含多层嵌套）发送中断信号；传 `agentId` 时仅中断该子代理，不动主会话与其他兄弟子代理。不停止 Workflow 或尚未启动完成的子代理。根回合取消或至少一个子代理中断被接受时返回 `accepted: true`（附带可选 `stoppedChildren` 列出已中断的子代理 ID）；根回合和活跃子代理均空闲或已卸载时返回 `accepted: false` 与 `alreadyIdle: true`。由于取消与中断均异步收敛，两者都附带最新聚合快照，不会返回 `stopped: true`，请结合 `status`、`activeChildren` 与 `occupiedSlots` 判断。会话不存在返回 HTTP 400；子会话和侧会话被拒绝。由于排队消息被保留，取消后可能已开始新回合，响应丢失时不要盲目重发 `stop`。
-- `sessions` 接受可选的 `cwd`、`query`、`limit`，返回 `{"sessions":[...]}`，按最近活动倒序，只列顶层、未归档会话，不逐个挂载 Agent 或读取完整事件。每项含 `sessionId`、`title`、`cwd`、`running`（宿主的根回合布尔值，不等于聚合 `status`）、`updatedAt`，以及内存中尚存的 `interactionMode` / `autoHandoff` 和已挂载会话的 `permission`。用于回执丢失、上下文压缩或并发多任务时定位原会话；完整状态与报错仍经 `status` 查询。
+- `sessions` 接受可选的 `cwd`、`workspaceId`（与 `cwd` 互斥）、`query`、`limit`，返回 `{"sessions":[...]}`，按最近活动倒序，只列顶层、未归档会话，不逐个挂载 Agent 或读取完整事件。每项含 `sessionId`、`title`、`cwd`、可用时的 `workspaceId`、`running`（宿主的根回合布尔值，不等于聚合 `status`）、`updatedAt`，以及内存中尚存的 `interactionMode` / `autoHandoff` 和已挂载会话的 `permission`。用于回执丢失、上下文压缩或并发多任务时定位原会话；完整状态与报错仍经 `status` 查询。
 - `progress` 接受 `sessionId` 与可选的 `limit`（`1`–`50`，默认 `10`）、`agentId`、`sinceCursor`（非负整数），只读返回最近落盘的步骤摘要：不领取交互、不取消 60 秒自动转交计时、不激活冷会话。`agentId` 为该根会话树内的子代理 ID（可取自 `activeSubagents`），用于钻取单个子代理；不属于该树、`external` 外部代理（无本地日志）或目录不可读的子代理返回 HTTP 400。`sinceCursor` 仅返回该游标之后的步骤，但只覆盖最近有限窗口。返回 `sessionId`、`agentId`、`cursor`、`lastActivityAt`（窗口为空时省略）、`steps` 与 `truncated`；仅查根会话时附带 `activeSubagents`（无活跃子代理时省略），每项含 `agentId`、可选 `name` 与 `label`、`mode` 和 `state`（`running` 或 `waiting-input`）。已结束的子代理不列出；运行中的 `external` 外部代理无本地 Session，不会出现（仍可通过 `status` 的 `occupiedSlots` 观测）。步骤类型：`turn-start`（`turn`）、`assistant`（`text`）、`tool-call`（`tool`、`summary`）、`tool-result`（`tool`，对应调用落在窗口外时改为 `callId`；`isError`、`summary`）、`job`（`kind`、`status`、`summary`）、`retry`（`retry`、可选 `errorCode` 与 `summary`）、`turn-end`（`reason`、可选 `summary`）。单条文本硬裁剪至 300 字符，总 `steps` 序列化超过 16 KB 时从最早步骤丢弃；`truncated: true` 表示发生裁剪、超出 `limit`，或窗口无法覆盖到 `sinceCursor`（不承诺无遗漏事件消费）。
 
 ```json
@@ -492,7 +493,7 @@ WhalePort 持有的工具审批：
 | `configure` | `sessionId`、生效的 `permission` / `interactionMode` / `autoHandoff`、已记录的 `selection`（存在当前模型时附带）、`handedOffCount`（切 `desktop` 实际转交数量），以及最新快照全部字段。 |
 | `stop` | `sessionId`、`accepted`（根取消或至少一个子代理中断被接受为 `true`，均空闲/已卸载为 `false`）、可选 `alreadyIdle: true`、可选 `stoppedChildren`（已中断的子代理 ID 列表），以及最新快照全部字段。 |
 | `respond` | `sessionId`、`interactionId` 或 `callId`、`source`、`kind`、`status`（`"responded"` 或 `"handed-off"`）、`settled`（`"allowed-once"` / `"rejected"` / `"cancelled"` / `"answered"` / `"handed-off-to-desktop"`），转交另含 `handedOffToDesktop: true`。 |
-| `sessions` | `sessions[]`，每项含 `sessionId`、`title`、`cwd`、`running`（宿主根回合布尔值）、`updatedAt`，以及可用时的 `interactionMode`、`autoHandoff`、`permission`。 |
+| `sessions` | `sessions[]`，每项含 `sessionId`、`title`、`cwd`、可用时的 `workspaceId`、`running`（宿主根回合布尔值）、`updatedAt`，以及可用时的 `interactionMode`、`autoHandoff`、`permission`。 |
 
 #### `progress` 响应字段与步骤类型
 

@@ -103,7 +103,7 @@ After saving your client settings and restarting/reloading the client:
 | `workspaces` | List registered workspaces | None | None |
 | `models` | List model routes and supported reasoning efforts | None | `provider` |
 | `permissions` | List permission presets and optionally inspect a session | None | `sessionId` |
-| `sessions` | List top-level unarchived sessions lightly by recent activity | None | `cwd`, `query`, `limit` |
+| `sessions` | List top-level unarchived sessions lightly by recent activity | None | `cwd`, `workspaceId`, `query`, `limit` |
 | `dispatch` | Create a top-level session and submit a task asynchronously | `cwd` / `workspaceId` (exactly one), `model`, `prompt` | `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
 | `resume` | Send a new instruction to an idle session, or steer a running session with `mode: steer` | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff`, `mode` |
 | `configure` | Change permission, routing, auto-handoff, model, or effort at runtime | `sessionId` + at least one | `permission`, `interactionMode`, `autoHandoff`, `model`, `effort` |
@@ -134,11 +134,12 @@ No parameters (pass `{}`). Returns registered DSH workspaces, each with `workspa
 
 #### `sessions`
 
-Returns `{"sessions":[...]}` sorted by recent activity without activating cold sessions. Each item includes `sessionId`, `title`, `cwd`, `running` (the host's root boolean, not aggregated `status`), `updatedAt`, plus `interactionMode` / `autoHandoff` in memory and `permission` when mounted.
+Returns `{"sessions":[...]}` sorted by recent activity without activating cold sessions. Each item includes `sessionId`, `title`, `cwd`, `workspaceId` when assigned to a registered workspace, `running` (the host's root boolean, not aggregated `status`), `updatedAt`, plus `interactionMode` / `autoHandoff` in memory and `permission` when mounted.
 
 | Argument | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
-| `cwd` | No | Non-empty string | Unfiltered | Absolute registered root path of the session workspace. |
+| `cwd` | No | Non-empty string | Unfiltered | Absolute registered root path of the session workspace; exclusive with `workspaceId`. |
+| `workspaceId` | No | Non-empty string | Unfiltered | Exact workspace ID from `workspaces`; exclusive with `cwd`. Unknown IDs error with `Unknown DSH workspaceId.`. |
 | `query` | No | Non-empty string | Unfiltered | Case-insensitive substring match against titles. |
 | `limit` | No | Integer `1`–`100` | `20` | Maximum number of sessions to return. |
 

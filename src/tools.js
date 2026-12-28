@@ -58,6 +58,7 @@ const overrides = {
   },
   sessions: {
     cwd: { description: 'Absolute workspace path used to filter sessions.' },
+    workspaceId: { description: 'Exact DSH workspace ID returned by workspaces. Mutually exclusive with cwd.' },
   },
 }
 const definitions = {
@@ -91,7 +92,7 @@ const definitions = {
     ['sessionId'],
     ['limit', 'agentId', 'sinceCursor'],
   ],
-  sessions: ['List top-level sessions by recent activity without activating cold ones.', [], ['cwd', 'query', 'limit']],
+  sessions: ['List top-level sessions by recent activity without activating cold ones.', [], ['cwd', 'workspaceId', 'query', 'limit']],
   stop: ['Cancel the active turn and active subagents of a session, or interrupt one subagent by agentId, and return its latest status.', ['sessionId'], ['agentId']],
   configure: [
     'Change permission, interactionMode, autoHandoff, model, or effort of a top-level session at runtime. Pass at least one.',
@@ -153,6 +154,8 @@ export function validate(name, args) {
     throw Error('Specify at least one of permission, interactionMode, autoHandoff, model and effort.')
   if (name === 'dispatch' && Boolean(args.cwd) === Boolean(args.workspaceId))
     throw Error('Specify exactly one of cwd and workspaceId.')
+  if (name === 'sessions' && args.cwd !== undefined && args.workspaceId !== undefined)
+    throw Error('Specify at most one of cwd and workspaceId.')
   if (name !== 'respond') return
   if (!!args.interactionId === !!args.callId) throw Error('Specify exactly one of interactionId and callId.')
   const actions = [args.decision, args.answers, args.selected || args.custom, args.approve, args.cancel, args.handoffToDesktop]

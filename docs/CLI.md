@@ -72,7 +72,7 @@ whaleport [--profile NAME] <command> [options]
 whaleport workspaces
 whaleport models [--provider ID]
 whaleport permissions [SESSION]
-whaleport sessions [--cwd DIR] [--query TEXT] [--limit N]
+whaleport sessions [--cwd DIR | --workspace-id ID] [--query TEXT] [--limit N]
 whaleport dispatch --model PROVIDER/MODEL [--cwd DIR | --workspace-id ID] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
 whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--steer] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
 whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--model PROVIDER/MODEL] [--effort LEVEL]
@@ -129,11 +129,12 @@ whaleport mcp [--profile NAME]
 
 #### `sessions`
 
-按最近活动倒序列出一个实例下的顶层未归档会话，不激活冷会话。每项含 `sessionId`、`title`、`cwd`、`running`（宿主的根回合布尔值，不等于聚合 `status`）、`updatedAt`，以及内存中尚存的 `interactionMode` / `autoHandoff` 和已挂载会话的 `permission`。子代理、侧会话和已归档会话被排除。
+按最近活动倒序列出一个实例下的顶层未归档会话，不激活冷会话。每项含 `sessionId`、`title`、`cwd`、可用时的 `workspaceId`、`running`（宿主的根回合布尔值，不等于聚合 `status`）、`updatedAt`，以及内存中尚存的 `interactionMode` / `autoHandoff` 和已挂载会话的 `permission`。子代理、侧会话和已归档会话被排除。
 
 | 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `--cwd DIR` | 否 | 路径字符串 | 不筛选 | 相对路径会转为绝对路径，须恰好等于会话工作区路径。 |
+| `--cwd DIR` | 否 | 路径字符串 | 不筛选 | 相对路径会转为绝对路径，须恰好等于会话工作区路径；与 `--workspace-id` 互斥。 |
+| `--workspace-id ID` | 否 | 非空字符串 | 不筛选 | 使用 `workspaces` 返回的精确工作区 ID 筛选；与 `--cwd` 互斥，不存在时报 `Unknown DSH workspaceId.`。 |
 | `--query TEXT` | 否 | 非空字符串 | 不筛选 | 对会话标题做大小写不敏感子串匹配。 |
 | `--limit N` | 否 | 整数 `1`–`100` | `20` | 最多返回的会话数量。 |
 

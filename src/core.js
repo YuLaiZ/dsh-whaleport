@@ -901,15 +901,32 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       }),
     )
   }
-  async function sessions({ cwd, query, limit = 20 } = {}, signal) {
+  async function sessions({ cwd, workspaceId, query, limit = 20 } = {}, signal) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100)
       throw Error('limit must be an integer from 1 to 100.')
+    if (cwd !== undefined && workspaceId !== undefined)
+      throw Error('Specify at most one of cwd and workspaceId.')
+    const registered = workspaceRegistry.list()
+    const sessionWorkspace = new Map()
+    for (const workspace of registered) {
+      for (const id of workspace.sessionIds ?? []) {
+        if (!sessionWorkspace.has(id)) sessionWorkspace.set(id, workspace.id)
+      }
+    }
+    let allowedIds
+    if (workspaceId !== undefined) {
+      const targetWorkspaceId = text(workspaceId, 'workspaceId')
+      const workspace = registered.find((w) => w.id === targetWorkspaceId)
+      if (!workspace) throw Error('Unknown DSH workspaceId.')
+      allowedIds = new Set(workspace.sessionIds ?? [])
+    }
     const path = cwd === undefined ? undefined : physical(text(cwd, 'cwd'))
     const needle = query === undefined ? undefined : text(query, 'query').toLowerCase()
     const archived = workspaceRegistry.archivedSessionIds
     const { items } = await controller.list({}, signal)
     const list = items
       .filter((item) => item.origin !== 'subagent' && item.origin !== 'side' && !archived.includes(item.sessionId))
+      .filter((item) => allowedIds === undefined || allowedIds.has(item.sessionId))
       .filter((item) => path === undefined || (path !== null && path === physical(item.cwd)))
       .filter((item) => needle === undefined || (item.projections?.values?.title ?? '').toLowerCase().includes(needle))
       .slice(0, limit)
@@ -917,10 +934,12 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       sessions: list.map((item) => {
         // 仅读取已挂载的内存 Agent，绝不激活冷会话。
         const agent = ctx.agents.get(item.sessionId)
+        const ownerWorkspaceId = sessionWorkspace.get(item.sessionId)
         return {
           sessionId: item.sessionId,
           title: item.projections?.values?.title ?? '',
           cwd: item.cwd,
+          ...(ownerWorkspaceId !== undefined ? { workspaceId: ownerWorkspaceId } : {}),
           running: item.running,
           updatedAt: item.updatedAt,
           ...modeOf(item.sessionId),

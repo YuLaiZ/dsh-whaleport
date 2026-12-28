@@ -100,8 +100,9 @@ Discovery:
   permissions [SESSION]         List permission presets and optionally show the current preset
   workspaces                    List registered DSH project workspaces
   models [--provider ID]        List available models and reasoning efforts
-  sessions [--cwd DIR] [--query TEXT] [--limit N]
+  sessions [--cwd DIR | --workspace-id ID] [--query TEXT] [--limit N]
                                 List recent top-level sessions without activating cold ones
+  --workspace-id ID             Filter by exact DSH workspace ID (mutually exclusive with --cwd)
   --query TEXT                  Match session titles (case-insensitive substring)
   --limit N                     Return at most N sessions (1 to 100, default 20)
 

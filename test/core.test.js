@@ -1245,7 +1245,7 @@ test('sessions 解构 items，排除子代理、旁支与归档，按 cwd、quer
   const all = await api.sessions()
   assert.deepEqual(all.sessions, [
     {
-      sessionId: 's', title: '[WPort] 审查任务', cwd, running: false, updatedAt: 3,
+      sessionId: 's', title: '[WPort] 审查任务', cwd, workspaceId: 'w', running: false, updatedAt: 3,
       interactionMode: 'whaleport', autoHandoff: true, permission: 'read-only',
     },
     { sessionId: 'cold', title: '旧任务', cwd, running: false, updatedAt: 2 },
@@ -1254,6 +1254,7 @@ test('sessions 解构 items，排除子代理、旁支与归档，按 cwd、quer
   assert.equal(resolved, 0)
   const ids = async query => (await api.sessions(query)).sessions.map(s => s.sessionId)
   assert.deepEqual(await ids({ cwd }), ['s', 'cold'])
+  assert.deepEqual(await ids({ workspaceId: 'w' }), ['s'])
   assert.deepEqual(await ids({ cwd: '/' }), ['other'])
   assert.deepEqual(await ids({ cwd: '/nowhere' }), [])
   assert.deepEqual(await ids({ query: 'wport' }), ['s'])
@@ -2132,10 +2133,40 @@ test('validate 校验 configure 至少一项、autoHandoff 布尔与 sessions/pr
   validate('sessions', { limit: 100 })
   validate('sessions', {})
   assert.throws(() => validate('sessions', { unknown: 1 }))
+  assert.throws(() => validate('sessions', { cwd: process.cwd(), workspaceId: 'w' }), /at most one of cwd and workspaceId/)
+  validate('sessions', { workspaceId: 'w' })
+  assert.throws(() => validate('sessions', { workspaceId: ' ' }))
   assert.throws(() => validate('dispatch', { ...task, autoHandoff: 1 }))
   assert.throws(() => validate('resume', { ...id, prompt: '继续', autoHandoff: 'no' }))
   assert.throws(() => validate('resume', { ...id, prompt: '继续', mode: 'invalid' }))
   validate('dispatch', { ...task, autoHandoff: false })
   validate('resume', { ...id, prompt: '继续', autoHandoff: false, mode: 'steer' })
   assert.equal(tools.find(t => t.name === 'wait').inputSchema.properties.timeoutMs.maximum, 1800000)
+})
+
+test('sessions 支持按 workspaceId 精确筛选并区分同主目录多工作区', async () => {
+  const shared = process.cwd()
+  const h = environmentHost([
+    { id: 'ws-a', title: 'Alpha', path: shared, sessionIds: ['s-a'] },
+    { id: 'ws-b', title: 'Beta', path: shared, sessionIds: ['s-b', 's-archived'] },
+  ], { archivedSessionIds: ['s-archived'] })
+  h.items.push(
+    { sessionId: 's-a', cwd: shared, running: false, updatedAt: 3, projections: { values: { title: 'A' } } },
+    { sessionId: 's-b', cwd: shared, running: true, updatedAt: 2, projections: { values: { title: 'B' } } },
+    { sessionId: 's-archived', cwd: shared, running: false, updatedAt: 4, projections: { values: { title: 'Archived' } } },
+    { sessionId: 's-orphan', cwd: shared, running: false, updatedAt: 1, projections: { values: { title: 'Orphan' } } },
+  )
+  const api = operations(h.ctx)
+  const all = (await api.sessions({})).sessions
+  assert.deepEqual(
+    all.map((s) => [s.sessionId, s.workspaceId]),
+    [['s-a', 'ws-a'], ['s-b', 'ws-b'], ['s-orphan', undefined]],
+  )
+  assert.equal(Object.hasOwn(all.find((s) => s.sessionId === 's-orphan'), 'workspaceId'), false)
+  const onlyB = (await api.sessions({ workspaceId: 'ws-b' })).sessions
+  assert.deepEqual(onlyB.map((s) => [s.sessionId, s.workspaceId]), [['s-b', 'ws-b']])
+  const byCwd = (await api.sessions({ cwd: shared })).sessions
+  assert.equal(byCwd.length, 3)
+  await assert.rejects(api.sessions({ workspaceId: 'missing' }), /Unknown DSH workspaceId\./)
+  await assert.rejects(api.sessions({ cwd: shared, workspaceId: 'ws-a' }), /at most one of cwd and workspaceId/)
 })

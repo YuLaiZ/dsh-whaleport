@@ -72,7 +72,7 @@ whaleport [--profile NAME] <command> [options]
 whaleport workspaces
 whaleport models [--provider ID]
 whaleport permissions [SESSION]
-whaleport sessions [--cwd DIR] [--query TEXT] [--limit N]
+whaleport sessions [--cwd DIR | --workspace-id ID] [--query TEXT] [--limit N]
 whaleport dispatch --model PROVIDER/MODEL [--cwd DIR | --workspace-id ID] [--effort ID] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
 whaleport resume SESSION [--model PROVIDER/MODEL [--effort ID]] [--permission PRESET] [--title TEXT] [--client NAME] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--steer] [--prompt TEXT] [--wait [--timeout-ms MS | --until-done]]
 whaleport configure SESSION [--permission PRESET] [--interaction-mode whaleport|desktop] [--auto-handoff | --no-auto-handoff] [--model PROVIDER/MODEL] [--effort LEVEL]
@@ -129,11 +129,12 @@ No parameters. Returns the registered DSH workspaces array, one item per workspa
 
 #### `sessions`
 
-Lists recent top-level, unarchived sessions of one instance by last activity without activating cold ones. Each item has `sessionId`, `title`, `cwd`, `running` (the host's root boolean, not the aggregated `status`), `updatedAt`, plus `interactionMode` / `autoHandoff` while held in memory and `permission` when mounted. Subagent, side, and archived sessions are excluded.
+Lists recent top-level, unarchived sessions of one instance by last activity without activating cold ones. Each item has `sessionId`, `title`, `cwd`, `workspaceId` when assigned to a registered workspace, `running` (the host's root boolean, not the aggregated `status`), `updatedAt`, plus `interactionMode` / `autoHandoff` while held in memory and `permission` when mounted. Subagent, side, and archived sessions are excluded.
 
 | Option | Required | Type / values | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
-| `--cwd DIR` | No | Path string | Unfiltered | Relative paths resolve to absolute and must equal the session workspace path. |
+| `--cwd DIR` | No | Path string | Unfiltered | Relative paths resolve to absolute and must equal the session workspace path; exclusive with `--workspace-id`. |
+| `--workspace-id ID` | No | Non-empty string | Unfiltered | Filter by an exact workspace ID from `workspaces`; exclusive with `--cwd`. Unknown IDs error with `Unknown DSH workspaceId.`. |
 | `--query TEXT` | No | Non-empty string | Unfiltered | Case-insensitive substring match against session titles. |
 | `--limit N` | No | Integer `1`–`100` | `20` | Maximum number of sessions to return. |
 

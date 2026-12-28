@@ -258,3 +258,20 @@ test('双语 CLI、HTTP API 与 MCP 手册的参数表覆盖全部 13 个操作�
     assert.match(mcpStopOverview, /`agentId`/, `docs/MCP${suffix} overview missing agentId`)
   }
 })
+
+test('设置页内置 HTTP API 速查表覆盖全部 13 个操作及输入字段', () => {
+  const client = read('src/client.js')
+  const start = client.indexOf("className: 'wp-api-doc'")
+  assert.ok(start >= 0, 'missing wp-api-doc block in src/client.js')
+  const block = client.slice(start, client.indexOf('note(tr(', start))
+  const rows = new Map()
+  for (const [, name, desc] of block.matchAll(/code\('([a-z]+)'\),\s*([^\n]+)/g)) rows.set(name, desc)
+  assert.equal(rows.size, tools.length)
+  for (const tool of tools) {
+    const desc = rows.get(tool.name)
+    assert.ok(desc, `src/client.js wp-api-doc missing ${tool.name}`)
+    for (const prop of Object.keys(tool.inputSchema.properties)) {
+      assert.match(desc, new RegExp(`\\b${prop}\\b`), `src/client.js wp-api-doc ${tool.name} missing ${prop}`)
+    }
+  }
+})

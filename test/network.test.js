@@ -1279,6 +1279,53 @@ test('dispatch 工作区歧义经 HTTP、MCP 与 CLI 结构化透传候选，--w
 test('CLI 帮助说明 --workspace-id 与 --cwd 互斥且不含汉字', () => {
   const help = execFileSync(process.execPath, [executable, '--help'], { encoding: 'utf8' })
   assert.match(help, /--cwd DIR \| --workspace-id ID/)
+  assert.match(help, /sessions \[--cwd DIR \| --workspace-id ID\]/)
   assert.match(help, /mutually exclusive/)
   assert.doesNotMatch(help, /\p{Script=Han}/u)
+})
+
+test('sessions 经 HTTP、MCP 与 CLI 透传 workspaceId', async (t) => {
+  const shared = process.cwd()
+  const h = environmentHost([
+    { id: 'ws-a', title: 'Alpha', path: shared, sessionIds: ['s-a'] },
+    { id: 'ws-b', title: 'Beta', path: shared, sessionIds: ['s-b'] },
+  ])
+  h.items.push(
+    { sessionId: 's-a', cwd: shared, running: false, updatedAt: 2, projections: { values: { title: 'A' } } },
+    { sessionId: 's-b', cwd: shared, running: false, updatedAt: 1, projections: { values: { title: 'B' } } },
+  )
+  const api = operations(h.ctx)
+  const entry = service(api)
+  t.after(() => entry.dispose())
+  await entry.ready
+  const { port } = await entry.update({ action: 'random' })
+  await entry.update({ action: 'start', port })
+  const url = 'http://127.0.0.1:' + port
+  const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + read().token }
+  const post = (path, body) => fetch(url + path, { method: 'POST', headers, body: JSON.stringify(body) })
+
+  const invalid = await post('/v1/sessions', { cwd: shared, workspaceId: 'ws-a' })
+  assert.equal(invalid.status, 400)
+  assert.match((await invalid.json()).error, /at most one of cwd and workspaceId/)
+
+  // HTTP /v1/sessions 按 workspaceId 筛选并返回 workspaceId。
+  const listed = await post('/v1/sessions', { workspaceId: 'ws-b' })
+  assert.equal(listed.status, 200)
+  assert.deepEqual((await listed.json()).sessions.map((s) => [s.sessionId, s.workspaceId]), [['s-b', 'ws-b']])
+
+  // MCP 透传 workspaceId 与互斥报错。
+  const client = new Client({ name: 'test', version: '1' })
+  t.after(() => client.close())
+  await client.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp'), { requestInit: { headers } }))
+  const ok = await client.callTool({ name: 'sessions', arguments: { workspaceId: 'ws-a' } })
+  assert.equal(ok.isError, undefined)
+  assert.deepEqual(JSON.parse(ok.content[0].text).sessions.map((s) => [s.sessionId, s.workspaceId]), [['s-a', 'ws-a']])
+  const bad = await client.callTool({ name: 'sessions', arguments: { cwd: shared, workspaceId: 'ws-a' } })
+  assert.equal(bad.isError, true)
+  assert.match(bad.content[0].text, /at most one of cwd and workspaceId/)
+
+  // CLI sessions --workspace-id 与互斥校验。
+  const cliOk = await cli(['sessions', '--workspace-id', 'ws-b'])
+  assert.deepEqual(cliOk.sessions.map((s) => [s.sessionId, s.workspaceId]), [['s-b', 'ws-b']])
+  assert.match(await cli(['sessions', '--cwd', '.', '--workspace-id', 'ws-b'], '', 1), /at most one of cwd and workspaceId/)
 })
