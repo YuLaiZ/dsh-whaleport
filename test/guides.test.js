@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tools, validate } from '../src/tools.js'
 
-const read = (path) => readFileSync(path, 'utf8')
+const read = (path) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n')
 
 test('CLI 帮助和 MCP 参数说明使用英文并覆盖全部工具', () => {
   const help = execFileSync(process.execPath, ['bin/whaleport.mjs', '--help'], { encoding: 'utf8' })

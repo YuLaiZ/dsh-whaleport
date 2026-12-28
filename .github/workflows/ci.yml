@@ -58,3 +58,17 @@ jobs:
           ]
           assert.deepEqual(required.filter((path) => !paths.has(path)), [], 'Missing required files in npm package')
           JS
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      WHALEPORT_NO_PATH_SYNC: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
