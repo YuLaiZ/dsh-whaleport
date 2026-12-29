@@ -4,6 +4,20 @@
 
 本文件记录 `@yulaiz/dsh-whaleport`（大肥鱼码头）各版本的用户可见变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.3.1] - 2026-12-29
+
+### 简体中文
+
+- **权限与审批上限规则升级**：三套 Skill 在最低够用预设的基础上，新增以调用方当前会话权限为上限的审批规则（明确调用方边界判定方式与 `configure` 提权约束；调用方在自身权限与任务范围内可自主审批/拒绝，超出时升级用户），并同步更新工具描述层（`permission` / `decision` / `approve`）、CLI `--help` 与双语手册。
+- **HTTP 早错路径稳定化与安全边界测试**：修复 HTTP 早错路径（超 1 MiB 请求体、错误 Host/Origin、非 POST、未知路由等）未排空请求体导致的偶发连接重置（`EPIPE` / `ECONNRESET`），并补充对应安全边界回归测试。
+- **三套 Skill 补充会话新开/复用与子代理约束策略**：在 `whaleport-cli`、`whaleport-mcp`、`whaleport-http` 三套 Skill 的主说明与 `references/session-workflows.md` 中新增 `dispatch`（新开）、`resume`（复用）与 `resume --steer`（运行态纠偏）决策表，并明确通过任务提示词约束 DSH 子代理（小改动、存在并发写风险或已并行多会话时禁止启动子代理；大型只读调研或多模块独立分析时可允许只读子代理且禁止写文件），同步补充回归测试。
+
+### English
+
+- **Caller-capped permission and approval policy**: All three Skills now enforce the caller session's own permission ceiling when selecting the lowest sufficient preset and handling approvals (defining how callers derive their own boundary, covering `configure` upgrades, letting callers decide within their own authority and task scope, and escalating anything beyond it), and synced tool descriptions (`permission`, `decision`, `approve`), CLI `--help`, and bilingual guides.
+- **HTTP early-error hardening and security tests**: Drained request bodies with bounded limits on HTTP early-error paths (such as >1 MiB bodies, rejected Host/Origin, non-POST methods, and unknown routes) so clients reliably receive JSON errors instead of `EPIPE`/`ECONNRESET`, and added security boundary regression tests.
+- **Session reuse and subagent guidance across all three Skills**: Added a decision table in `whaleport-cli`, `whaleport-mcp`, and `whaleport-http` (`SKILL.md` and `references/session-workflows.md`) covering when to start a new session (`dispatch`), continue an idle one (`resume`), or steer a running one (`resume --steer`), along with prompt templates to forbid DSH subagents on small or write-conflicting tasks and restrict them to read-only analysis when allowed, backed by guide regression tests.
+
 ## [0.3.0] - 2026-12-29
 
 ### 简体中文
@@ -12,8 +26,6 @@
 - **`sessions` 支持按 `workspaceId` 筛选与归属标识**：新增可选参数 `workspaceId` / `--workspace-id`（与 `cwd` / `--cwd` 互斥），可在 DSH 0.4 同主目录多工作区下精确区分会话；返回的顶层会话在归属已登记工作区时附带 `workspaceId`。
 - **设置页迁移至 `plugins.bundle.config` 与速查表同步**：设置页入口由「设置 → 大肥鱼码头」迁移至「插件 → 大肥鱼码头 → 设置」（旧入口移除，保留顶部横幅与既有平铺布局），同步更新设置页内置 HTTP API 速查表及全部 13 个操作与字段的自动化契约检查。
 - **HTTP 未知路由返回 `404`（契约变更）与客户端/Windows 健壮性加固**：未知路径或操作名由原先的 `400` 改为直接返回 `404 {"error":"Unknown operation."}` 且不读取请求体；CLI 读取 `stdin` 改为异步流式实现（修复慢管道下可能因 `EAGAIN` 读取失败的问题）并在超过 1 MiB 时本地提前报错不发请求；Windows 连接文件原子替换在偶发 `EPERM`/`EACCES` 时增加短退避重试并在失败时清理临时文件；GitHub Actions CI 新增 `windows-latest` 回归任务。
-- **权限与审批上限规则升级**：三套 Skill 由默认只读演进为“最低够用预设 + 以调用方当前会话权限为上限”的三级审批模型（明确调用方边界判定方式与 `configure` 提权约束；调用方在自身权限与任务范围内可自主审批/拒绝，超出时升级用户），并同步更新工具描述层（`permission` / `decision` / `approve`）、CLI `--help` 与双语手册。
-- **HTTP 早错路径稳定化与安全边界测试**：修复 HTTP 早错路径（超 1 MiB 请求体、错误 Host/Origin、非 POST、未知路由等）未排空请求体导致的偶发连接重置（`EPIPE` / `ECONNRESET`），并补充对应安全边界回归测试。
 
 ### English
 
@@ -21,8 +33,6 @@
 - **`sessions` filtering by `workspaceId` and ownership field**: Added optional `workspaceId` / `--workspace-id` (mutually exclusive with `cwd` / `--cwd`) to distinguish sessions across DSH 0.4 workspaces sharing a main directory; listed top-level sessions include `workspaceId` when assigned to a registered workspace.
 - **Settings migrated to `plugins.bundle.config` with quick-reference sync**: Settings moved from **Settings → WhalePort** to **Plugins → WhalePort → Settings** (removing the old entry while keeping the top banner and existing flat layout), updated the built-in HTTP API quick reference in Settings, and added automated contract checks covering all 13 operations and their input fields.
 - **HTTP `404` for unknown routes (contract change) and client/Windows hardening**: Unknown paths or operation names now return `404 {"error":"Unknown operation."}` directly instead of `400` without reading the request body; CLI `stdin` reading switched to async streaming (fixing potential `EAGAIN` read failures on slow pipes) and fails locally before sending requests when input exceeds 1 MiB; Windows atomic connection file replacement now retries transient `EPERM`/`EACCES` errors with short backoff and cleans up temporary files on failure; GitHub Actions CI now includes a `windows-latest` test job.
-- **Caller-capped permission and approval policy**: Updated all three Skills from fixed read-only defaults to a "lowest sufficient preset + caller session permission ceiling" model (defining how callers derive their own boundary, covering `configure` upgrades, letting callers decide within their own authority and task scope, and escalating anything beyond it), and synced tool descriptions (`permission`, `decision`, `approve`), CLI `--help`, and bilingual guides.
-- **HTTP early-error hardening and security tests**: Drained request bodies with bounded limits on HTTP early-error paths (such as >1 MiB bodies, rejected Host/Origin, non-POST methods, and unknown routes) so clients reliably receive JSON errors instead of `EPIPE`/`ECONNRESET`, and added security boundary regression tests.
 
 ## [0.2.2] - 2026-12-28
 
