@@ -156,7 +156,7 @@ Creates a top-level session and submits the task asynchronously. The receipt inc
 | `model` | Yes | Non-empty string | — | Exact `provider/model` route from `models`. |
 | `prompt` | Yes | Non-empty string | — | Full task text including line breaks and constraints. |
 | `effort` | No | Non-empty string | Model default | Effort ID supported by `model`. |
-| `permission` | No | Non-empty string | Host default | Value from `permissions` (`options[].value`); never `custom`. |
+| `permission` | No | Non-empty string | Host default | Value from `permissions` (`options[].value`); never `custom`, and never exceed the caller session's own permission. |
 | `title` | No | Non-empty string | Auto summary | Pins title and disables automatic summaries; up to 80 UTF-8 bytes including prefix. Receipt includes `title` and `titleTruncated`. |
 | `client` | Conditional | Non-empty string | — | Required short caller name when the Client prefix is enabled. |
 | `interactionMode` | No | `"whaleport"` \| `"desktop"` | `"whaleport"` | Routes future new interactions; `desktop` means the DSH interface for this instance. |
@@ -172,7 +172,7 @@ Appends a new instruction to an idle, unarchived top-level session (or pass `mod
 | `prompt` | Yes | Non-empty string | — | Follow-up instruction text. |
 | `model` | No | Non-empty string | Keep current | Exact `provider/model` route from `models`. |
 | `effort` | No | Non-empty string | Model default / current | Requires `model` when provided. |
-| `permission` | No | Non-empty string | Unchanged | Value from `permissions` (`options[].value`); never `custom`. |
+| `permission` | No | Non-empty string | Unchanged | Value from `permissions` (`options[].value`); never `custom`, and never exceed the caller session's own permission. |
 | `title` | No | Non-empty string | Unchanged | Pins title and disables automatic summaries; up to 80 UTF-8 bytes including prefix. |
 | `client` | Conditional | Non-empty string | — | Required when the Client prefix is enabled and `title` is supplied. |
 | `interactionMode` | No | `"whaleport"` \| `"desktop"` | Keep in-memory route | Lost after plugin reload; pass again when it matters. |
@@ -188,7 +188,7 @@ Changes settings of a top-level session at runtime. **Pass at least one option b
 | Argument | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
 | `sessionId` | Yes | Non-empty string | — | Target top-level session ID. |
-| `permission` | At least one | Non-empty string | Unchanged | Value from `permissions` (`options[].value`); never `custom`. Changing permission never approves a pending request: re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). |
+| `permission` | At least one | Non-empty string | Unchanged | Value from `permissions` (`options[].value`); never `custom`, and never exceed the caller session's own permission. Changing permission never approves a pending request: re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). |
 | `interactionMode` | At least one | `"whaleport"` \| `"desktop"` | Unchanged | Switching to `desktop` hands every WhalePort-held pending item of that session to the DSH interface for this instance once and returns `handedOffCount`; switching back only takes over new items. |
 | `autoHandoff` | At least one | Boolean | Keep old value | Memory only; resets on plugin reload. |
 | `model` | At least one | Non-empty string | Unchanged | Exact `provider/model` route; `model` alone falls back to that model's default effort. |
@@ -246,8 +246,8 @@ Use the top-level `rootSessionId` as `sessionId`. **Supply exactly one of `inter
 | `sessionId` | Yes | Non-empty string | — | Top-level `rootSessionId`. |
 | `interactionId` | One of two | Non-empty string | — | Interaction ID from `pendingDetails` (`source: "whaleport"`). |
 | `callId` | One of two | Non-empty string | — | Only for `source: "continued"` background questions; cannot combine with `decision`, `cancel`, or `handoffToDesktop`. |
-| `decision` | One action | `"allow-once"` \| `"reject"` \| `"cancel"` | — | One-time tool approval decision. |
-| `approve` | One action | Boolean | — | Approve (`true`) or decline (`false`) one plan or permission question. |
+| `decision` | One action | `"allow-once"` \| `"reject"` \| `"cancel"` | — | One-time tool approval decision; never approve actions exceeding the caller session's own permission—escalate to the user instead. |
+| `approve` | One action | Boolean | — | Approve (`true`) or decline (`false`) one plan or permission question; never approve a permission upgrade exceeding the caller session's own permission—escalate to the user instead. |
 | `feedback` | No | Non-empty string | — | Only for feedback when declining a plan; requires `approve: false`. Permission questions do not accept feedback text. |
 | `selected` | One action | Unique non-empty string array (≥1) | — | Selected exact labels for a single question; may combine with `custom`. |
 | `custom` | One action | Non-empty string | — | Free text for a single question; may combine with `selected`. |

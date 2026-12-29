@@ -152,7 +152,7 @@ Creates a new top-level session and submits the task asynchronously. The receipt
 | `--cwd DIR` | One of two | Path string | Current directory unless `--workspace-id` is passed | Relative paths resolve to absolute and then to their physical path. When exactly one workspace uses that path as its main directory (`main-exact`), dispatch proceeds directly—even if a parent workspace exists. Otherwise dispatch is rejected without creating a session, and candidates are recalled in full by four-tier priority: `main-exact` → `additional-exact` (exact additional directory) → `main-ancestor` (main-directory ancestor) → `additional-ancestor` (additional-directory ancestor); ancestors sort nearest first, peers keep registry order, and each workspace keeps only its highest-ranked hit. The error carries `workspaces` candidates—pick the right one and retry with `--workspace-id`. When nothing covers the path (0 workspaces) or the path is not an absolute existing directory, the error carries no candidates. Match the caller's current workspace rather than falling back to a shared parent workspace. |
 | `--workspace-id ID` | One of two | Non-empty string | — | Use this exact workspace ID from `workspaces` instead; exclusive with `--cwd`. An unknown ID errors with `Unknown DSH workspaceId.`. |
 | `--effort ID` | No | Non-empty string | Model default | Must be supported by `--model`. |
-| `--permission PRESET` | No | `options[].value` from `permissions` | Host default | Cannot set `custom`. Pass `read-only` explicitly for read-only reviews. |
+| `--permission PRESET` | No | `options[].value` from `permissions` | Host default | Cannot set `custom`, and never exceed the caller session's own permission. Pass `read-only` explicitly for read-only reviews. |
 | `--title TEXT` | No | Non-empty string | Auto summary | Pins the title and disables automatic summaries; up to 80 UTF-8 bytes including prefix. Receipt includes `title` and `titleTruncated`. |
 | `--client NAME` | Conditional | Non-empty string | — | Prefix defaults to `[WPort]` in fixed order WPort → Client → Method. Required when the Client prefix is enabled. With all three selected, `--client Codex` produces `[WPort][Codex][CLI]`. |
 | `--interaction-mode` | No | `whaleport` \| `desktop` | `whaleport` | Routes future approvals and questions; `desktop` means the DSH interface for this instance. |
@@ -171,7 +171,7 @@ Appends a message to an idle, unarchived top-level session (or pass `--steer` to
 | `SESSION` | Yes | Positional (top-level session ID) | — | Target session ID. |
 | `--model PROVIDER/MODEL` | No | Non-empty string | Current session model | Explicit route from `models`. |
 | `--effort ID` | No | Non-empty string | Model default / current | Requires `--model` when provided. |
-| `--permission PRESET` | No | `options[].value` from `permissions` | Unchanged | Cannot set `custom`. Check `current.preset` with `whaleport permissions SESSION`. |
+| `--permission PRESET` | No | `options[].value` from `permissions` | Unchanged | Cannot set `custom`, and never exceed the caller session's own permission. Check `current.preset` with `whaleport permissions SESSION`. |
 | `--title TEXT` | No | Non-empty string | Unchanged | Pins the title and disables automatic summaries; up to 80 UTF-8 bytes including prefix. |
 | `--client NAME` | Conditional | Non-empty string | — | Required when the Client prefix is enabled and `--title` is explicitly passed; optional on plain `resume`. |
 | `--interaction-mode` | No | `whaleport` \| `desktop` | Keep in-memory route | Lost after plugin reload; pass again when it matters. |
@@ -191,7 +191,7 @@ Changes the permission, interaction routing, auto-handoff, model, or reasoning e
 | Option | Required | Type / values | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
 | `SESSION` | Yes | Positional (top-level session ID) | — | Target top-level session. |
-| `--permission PRESET` | At least one | `options[].value` from `permissions` | Unchanged | Cannot set `custom`. Never approves a pending request: re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). Persists with the DSH root session only. |
+| `--permission PRESET` | At least one | `options[].value` from `permissions` | Unchanged | Cannot set `custom`, and never exceed the caller session's own permission. Never approves a pending request: re-read `pendingDetails` afterwards (for a pending PTC `run_code` approval, DSH may abort that tool call when switching sandbox mode). Persists with the DSH root session only. |
 | `--interaction-mode` | At least one | `whaleport` \| `desktop` | Unchanged | Memory only. Switching to `desktop` hands every WhalePort-held pending item of that session to the DSH interface for this instance once, regardless of `autoHandoff`, and returns `handedOffCount`. Switching back only takes over new interactions. |
 | `--auto-handoff` / `--no-auto-handoff` | At least one | Boolean flags (mutually exclusive) | Keep old value | Memory only; resets on plugin reload. |
 | `--model PROVIDER/MODEL` | At least one | Non-empty string | Unchanged | Full `provider/model` from `models`; `--model` alone falls back to that model's default effort. |
@@ -262,15 +262,15 @@ flowchart TD
 
 ### Interactions: `respond`
 
-On `input-required`, inspect `pendingDetails` and use the root session ID. For `desktop` items, inspect and respond in the DSH interface for this instance. Verify `toolName` and `toolArgumentsPreview` and act only within authorization. Check `settled` and continue with `wait`.
+On `input-required`, inspect `pendingDetails` and use the root session ID. For `desktop` items, inspect and respond in the DSH interface for this instance. Verify `toolName` and `toolArgumentsPreview`: decide directly within the caller session's own permission and task scope, and escalate to the user whenever a request exceeds caller permissions. Check `settled` and continue with `wait`.
 
 | Option | Required | Type / values | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
 | `SESSION` | Conditional | Positional (`rootSessionId`) | — | Optional with `--stdin` when the JSON provides `sessionId`; if both are supplied, they must match. |
 | `--interaction-id ID` | One of two | Non-empty string | — | For `source: "whaleport"`; mutually exclusive with `--call-id`. |
 | `--call-id ID` | One of two | Non-empty string | — | Only for `source: "continued"` background questions; cannot combine with `--decision`, `--cancel`, or `--handoff-to-desktop`. |
-| `--decision` | One action | `allow-once` \| `reject` \| `cancel` | — | Tool approval decision. |
-| `--approve` | One action | Boolean flag | — | Approve one plan or permission question; mutually exclusive with `--reject-plan`. |
+| `--decision` | One action | `allow-once` \| `reject` \| `cancel` | — | Tool approval decision; never allow actions exceeding the caller session's own permission. |
+| `--approve` | One action | Boolean flag | — | Approve one plan or permission question (never approve a permission upgrade exceeding the caller session's own permission); mutually exclusive with `--reject-plan`. |
 | `--reject-plan` | One action | Boolean flag | — | Decline one plan or permission question; mutually exclusive with `--approve`. |
 | `--feedback TEXT` | No | Non-empty string | — | Only for feedback when declining a plan; requires `--reject-plan`. Permission questions do not accept feedback text. |
 | `--selected LABEL` | One action | String (repeatable) | — | One or more unique exact labels for a single question; may combine with `--custom`. |

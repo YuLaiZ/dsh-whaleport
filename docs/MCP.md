@@ -156,7 +156,7 @@
 | `model` | 是 | 非空字符串 | — | `models` 返回的完整 `provider/model` 路由。 |
 | `prompt` | 是 | 非空字符串 | — | 完整任务文本，保留换行与约束。 |
 | `effort` | 否 | 非空字符串 | 模型默认值 | 须为 `model` 支持的推理强度。 |
-| `permission` | 否 | 非空字符串 | 宿主默认 | 取自 `permissions` 的 `options[].value`，禁止 `custom`。 |
+| `permission` | 否 | 非空字符串 | 宿主默认 | 取自 `permissions` 的 `options[].value`，禁止 `custom`，且不得超过调用方当前会话权限。 |
 | `title` | 否 | 非空字符串 | 自动摘要 | 固定标题并关闭自动摘要，含前缀最多 80 UTF-8 字节；回执含 `title`、`titleTruncated`。 |
 | `client` | 条件必填 | 非空字符串 | — | 启用「客户端」标题前缀时必填（短名）。 |
 | `interactionMode` | 否 | `"whaleport"` \| `"desktop"` | `"whaleport"` | 控制后续新交互归属；`desktop` 表示当前 DSH 实例界面。 |
@@ -172,7 +172,7 @@
 | `prompt` | 是 | 非空字符串 | — | 追加指令文本。 |
 | `model` | 否 | 非空字符串 | 沿用原会话模型 | `models` 返回的完整 `provider/model` 路由。 |
 | `effort` | 否 | 非空字符串 | 模型默认值 / 沿用 | 传 `effort` 时必须同时传 `model`。 |
-| `permission` | 否 | 非空字符串 | 不修改 | 取自 `permissions` 的 `options[].value`，禁止 `custom`。 |
+| `permission` | 否 | 非空字符串 | 不修改 | 取自 `permissions` 的 `options[].value`，禁止 `custom`，且不得超过调用方当前会话权限。 |
 | `title` | 否 | 非空字符串 | 不修改 | 固定标题并关闭自动摘要，含前缀最多 80 UTF-8 字节。 |
 | `client` | 条件必填 | 非空字符串 | — | 启用「客户端」标题前缀且显式传入 `title` 时必填。 |
 | `interactionMode` | 否 | `"whaleport"` \| `"desktop"` | 保留内存旧值 | 插件重载后内存路由丢失，关心归属时请显式传入。 |
@@ -188,7 +188,7 @@
 | 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
 | `sessionId` | 是 | 非空字符串 | — | 目标顶层会话 ID。 |
-| `permission` | 至少一项 | 非空字符串 | 不修改 | 取自 `permissions` 的 `options[].value`，禁止 `custom`。改权限不会自动放行已挂起的请求，之后请重新查看 `pendingDetails`（若挂起的是 PTC `run_code` 工具审批，DSH 宿主切换沙箱模式时可能直接中止原工具调用）。 |
+| `permission` | 至少一项 | 非空字符串 | 不修改 | 取自 `permissions` 的 `options[].value`，禁止 `custom`，且不得超过调用方当前会话权限。改权限不会自动放行已挂起的请求，之后请重新查看 `pendingDetails`（若挂起的是 PTC `run_code` 工具审批，DSH 宿主切换沙箱模式时可能直接中止原工具调用）。 |
 | `interactionMode` | 至少一项 | `"whaleport"` \| `"desktop"` | 不修改 | 切到 `desktop` 会把该会话下全部 WhalePort 挂起项一次性转交当前实例的 DSH 界面并返回 `handedOffCount`；切回只接管后续新交互。 |
 | `autoHandoff` | 至少一项 | 布尔值 | 保留旧值 | 仅存于内存，插件重载后重置。 |
 | `model` | 至少一项 | 非空字符串 | 不修改 | 完整 `provider/model` 路由；单独传 `model` 时回落至该模型默认强度。 |
@@ -246,8 +246,8 @@
 | `sessionId` | 是 | 非空字符串 | — | 顶层 `rootSessionId`。 |
 | `interactionId` | 二选一 | 非空字符串 | — | `source: "whaleport"` 的交互 ID。 |
 | `callId` | 二选一 | 非空字符串 | — | 仅用于 `source: "continued"` 的后台提问；不可与 `decision`、`cancel`、`handoffToDesktop` 同时使用。 |
-| `decision` | 动作单选 | `"allow-once"` \| `"reject"` \| `"cancel"` | — | 工具审批决定。 |
-| `approve` | 动作单选 | 布尔值 | — | 批准（`true`）或拒绝（`false`）单个计划或权限题。 |
+| `decision` | 动作单选 | `"allow-once"` \| `"reject"` \| `"cancel"` | — | 工具审批决定；不得放行超出调用方当前会话权限的操作，超出时应升级给用户。 |
+| `approve` | 动作单选 | 布尔值 | — | 批准（`true`）或拒绝（`false`）单个计划或权限题；不得批准超出调用方当前会话权限的提权，超出时应升级给用户。 |
 | `feedback` | 否 | 非空字符串 | — | 仅用于拒绝计划时附带反馈，要求 `approve: false`；权限题不接受反馈文本。 |
 | `selected` | 动作单选 | 不重复非空字符串数组（≥1 项） | — | 单题选中的原始选项标签；可与 `custom` 组合。 |
 | `custom` | 动作单选 | 非空字符串 | — | 单题自由文本答案；可与 `selected` 组合。 |

@@ -26,7 +26,7 @@
 - **三条接入通道，13 个核心操作。** 命令行（CLI）、MCP（stdio 和 Streamable HTTP）和本地 HTTP API 可以同时用。查工作区（含附加目录 `workspaceAdditionalDirectories` 与未归档会话数 `sessionCount`）、模型、权限和会话，派活（按调用方当前工作区精确派发，多个工作区共享主目录或未精确命中主目录时拒绝派发并按优先级返回候选工作区，改用 `workspaceId` 重试）、续聊、运行态改配置（含热改模型与推理强度）、停止、答复审批和提问，用 `status` 看聚合状态、用 `progress` 看最新步骤、等任务、取结果，三条通道都支持。长任务可以分段等：HTTP 和 MCP 单次最长 30 分钟，CLI 逻辑等待最长 24 小时，`--until-done` 可以一直等到收工。
 - **给它派活，也给它立规矩。** 每个会话可单独指定 `read-only`、`workspace-write` 等权限预设，不影响手动新建会话的默认权限。审批和提问默认由 WhalePort 接管，审批前能预览工具参数。你可以随时把处理权单向交回当前实例的 DSH 界面，无人领取的审批 60 秒后也会自动转交（可按会话关闭），宿主的报错原文和字段会原样透传。即使停掉 WhalePort，任务也会继续，待处理的审批会自动交回界面。
 - **谁派的活，一眼就知道。** 标题前缀可以多选，顺序固定为 `WPort → 客户端 → 接入方式`，例如 `[WPort][Codex][CLI] 检查日志`。没填标题时，等自动摘要生成后再补前缀。勾选「客户端」后，WhalePort 会在新建会话前检查 `client` 短名，漏填时不会留下空会话。
-- **授人以鱼，不如教 AI 使唤鱼。** 设置页可分别安装托管 CLI 和三套 Skill（`whaleport-cli`、`whaleport-mcp`、`whaleport-http`），也可以点「复制给 AI」让助手代装。CLI 直接用 DSH 的 Node.js，无需另装。三套 Skill 默认按只读权限派活，内置三级审批规则。
+- **授人以鱼，不如教 AI 使唤鱼。** 设置页可分别安装托管 CLI 和三套 Skill（`whaleport-cli`、`whaleport-mcp`、`whaleport-http`），也可以点「复制给 AI」让助手代装。CLI 直接用 DSH 的 Node.js，无需另装。三套 Skill 默认按最低够用预设（如只读）派活，内置以“调用方当前会话权限”为上限的三级审批规则。
 
 **[CLI 命令手册](./docs/CLI.md) · [HTTP API 参考](./docs/HTTP-API.md) · [MCP 工具参考](./docs/MCP.md) · [开发指南](./docs/DEVELOPMENT.md) · [变更记录](./CHANGELOG.md)**
 
@@ -148,7 +148,7 @@ whaleport resume SESSION --permission read-only --prompt '复评最新改动' --
 
 ## 权限、标题与交互摘要
 
-- **权限预设**：用 `permissions` 查可选列表，传会话 ID 可看当前生效项；不传 `permission` 时，新会话沿用 DSH 当前默认权限。三套 Skill 默认显式传 `read-only`，只在明确授权的范围内切到 `workspace-write`。
+- **权限预设**：用 `permissions` 查可选列表，传会话 ID 可看当前生效项；不传 `permission` 时，新会话沿用 DSH 当前默认权限。三套 Skill 要求 DSH 权限与审批不得超过调用方当前会话权限：默认按最低够用预设（如 `read-only`）派活，调用方在自身权限与任务范围内可自主审批或拒绝，超出时再升级给用户（并可让用户选择单次裁决或调高调用方会话权限）。
 - **标题前缀**：「标题前缀」默认勾选「WPort」，可按 `WPort → 客户端 → 接入方式` 自由组合，取消最后一项会自动关掉前缀并在重新开启时还原上次勾选项。显式 `title` 含前缀上限为 80 UTF-8 字节。
 - **审批与提问**：`dispatch` 默认走 `interactionMode: whaleport`（也可指定 `desktop`）。遇到 `input-required` 先看 `pendingDetails` 核对操作与授权，再用 `respond` 远程拍板，或一键单向转交当前实例的 DSH 界面；非阻塞的 `continued` 后台提问不会挡住读取已完成结果，也不影响续用空闲会话。`whaleport` 模式下无人领取的审批 60 秒后自动转交界面（`--no-auto-handoff` / `autoHandoff: false` 可关闭），只有 `wait` 领取才会停计时，`status` / `result` / `sessions` / `progress` 保持只读。
 - **运行态控制与错误透传**：运行中用 `configure` 改权限、交互归属和自动转交，也可按用户明确决定热改 `model` / `effort`（回执 `selection` 表示会话已记录的选择，下一 step 生效，不打断当前请求或同 step 重试，不改全局默认），用 `progress` 只读查看最新步骤、`cursor` 与活跃子代理 `activeSubagents`（运行中的 `external` 外部代理无本地日志，不会列出），用 `stop` 叫停当前回合与活跃子代理（传 `agentId` / `--agent` 可仅中断单个跑偏子代理，再用 `resume` 的 `mode: steer` / `--steer` 在运行中的主会话插队纠偏），用 `sessions` 轻量列出顶层会话（支持按 `cwd` 或 `workspaceId` 筛选）。DSH 的报错原文和 `code`、HTTP `status`、`providerRetryAfterMs` 等字段原样透传（终态在 `error`，运行期重试和子代理失败在 `runtimeErrors`），由调用方结合原文判断原因。

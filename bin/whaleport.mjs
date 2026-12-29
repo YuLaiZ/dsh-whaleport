@@ -138,7 +138,7 @@ Options for dispatch, resume and configure:
   --auto-handoff | --no-auto-handoff
                                 Hand an unclaimed interaction to the DSH interface after 60 seconds
                                 (on by default for new sessions; resume and configure keep the old value)
-  --permission PRESET           Apply a listed session preset (never custom)
+  --permission PRESET           Apply a listed session preset (never custom; never exceed the caller session's own permission)
 
 Options for dispatch:
   --cwd DIR                      Existing directory path matched against workspace main directories
@@ -153,9 +153,9 @@ Options for dispatch and resume:
 Interactions:
   respond SESSION (--interaction-id ID | --call-id ID) ACTION
   --decision allow-once|reject|cancel
-                                Decide a tool approval
+                                Decide a tool approval (never allow actions exceeding the caller session's own permission)
   --approve | --reject-plan [--feedback TEXT]
-                                Approve or decline a plan or permission question
+                                Approve or decline a plan or permission question (never approve a permission upgrade exceeding the caller session's own permission)
                                 (--feedback for declined plans only)
   --selected LABEL              Select an option (repeat for multiple labels)
   --custom TEXT                 Supply a free-text answer

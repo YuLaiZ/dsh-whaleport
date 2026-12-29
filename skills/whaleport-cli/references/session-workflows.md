@@ -23,7 +23,7 @@ Record the returned session ID, `profile`, actual selection, task, candidate ver
 | Deliver only, the user will check later | `desktop` | Do not wait. Tell the user approvals land in the DSH interface for this instance. |
 | The user names an approval owner | Follow it | Wait only when the user wants follow-up. |
 | Only the main agent may handle interactions | `whaleport --no-auto-handoff` | Keep waiting. |
-| Overnight multi-hour run without listening | `desktop` when no follow-up is required | Settle foreseeable permissions and decisions before sending; check with `status` / `result` later. |
+| Overnight multi-hour run without listening | `desktop` when no follow-up is required | Settle foreseeable permissions (within the caller session's own permission) and decisions before sending; check with `status` / `result` later. |
 
 ## Continue a review after fixes
 
@@ -95,6 +95,6 @@ From the original DSH session, confirm shell access, permission to read the priv
 
 ## Coordinate pending work
 
-Track each root ID, `profile`, `permission`, `title`, `client` (when required), `interactionMode` and `autoHandoff` alongside the assignment. Confirm `permissions` before continuing. Assign one responder per item across clients. Read `pendingDetails` again after every `respond` or `configure`. For a child, keep the root as the response target and use the child's details for context.
+Track each root ID, `profile`, `permission`, `title`, `client` (when required), `interactionMode` and `autoHandoff` alongside the assignment. Confirm `permissions` and the caller session's own permission boundary before continuing. Assign one responder per item across clients. Read `pendingDetails` again after every `respond` or `configure`. For a child, keep the root as the response target and use the child's details for context.
 
-A proposed change from review to implementation needs user approval. Block an actual unauthorized write. Leave any open scope question pending while you ask. A reply cannot raise permissions. After the turn settles, use an authorized `resume` on the idle session with the new preset, or `configure` while it runs. A handoff transfers just one request; `configure --interaction-mode desktop` transfers all of them once.
+A proposed change from review to implementation needs user approval. Block an actual unauthorized write. Leave any open scope question pending while you ask. A reply cannot raise permissions. After the turn settles, use `resume` on the idle session or `configure` while it runs with a new preset within the caller session's own permission. A handoff transfers just one request; `configure --interaction-mode desktop` transfers all of them once.

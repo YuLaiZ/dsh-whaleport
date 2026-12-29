@@ -9,10 +9,18 @@ const read = (path) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n')
 test('CLI 帮助和 MCP 参数说明使用英文并覆盖全部工具', () => {
   const help = execFileSync(process.execPath, ['bin/whaleport.mjs', '--help'], { encoding: 'utf8' })
   assert.doesNotMatch(help, /\p{Script=Han}/u)
+  assert.match(help, /never exceed the caller session's own permission/)
+  assert.match(help, /never allow actions exceeding the caller session's own permission/)
+  assert.match(help, /never approve a permission upgrade exceeding the caller session's own permission/)
   for (const tool of tools) {
     assert.ok(help.includes(tool.name))
     assert.doesNotMatch(JSON.stringify(tool), /\p{Script=Han}/u)
   }
+  const byName = new Map(tools.map((tool) => [tool.name, tool]))
+  assert.match(byName.get('dispatch').inputSchema.properties.permission.description, /caller session's own permission/)
+  assert.match(byName.get('respond').description, /caller session's own permission/)
+  assert.match(byName.get('respond').inputSchema.properties.decision.description, /caller session's own permission/)
+  assert.match(byName.get('respond').inputSchema.properties.approve.description, /caller session's own permission/)
 })
 
 test('三套 Skill 各自包含全部引用，HTTP 和 MCP 参数示例符合工具契约且换行正确', () => {
@@ -52,13 +60,15 @@ test('双语指南同步 13 个操作、运行态控制、自动转交、进展�
     assert.doesNotMatch(readme, /9 个核心操作|12 个核心操作|nine operations|twelve operations/)
     for (const name of names) assert.ok(readme.includes(name), 'README' + suffix + ' ' + name)
     for (const term of ['autoHandoff', '--until-done', 'runtimeErrors', 'providerRetryAfterMs', 'profile', 'activeSubagents',
-      'selection', 'external', zh ? '60 秒' : '60 seconds'])
+      'selection', 'external', zh ? '60 秒' : '60 seconds',
+      zh ? '调用方当前会话权限' : "caller session's own permission"])
       assert.ok(readme.includes(term), 'README' + suffix + ' ' + term)
     for (const file of ['docs/CLI', 'docs/HTTP-API', 'docs/MCP']) {
       const guide = read(file + suffix)
       for (const name of names) assert.ok(guide.includes(name), file + suffix + ' ' + name)
       for (const term of ['autoHandoff', 'runtimeErrors', 'providerRetryAfterMs', 'alreadyIdle', 'stoppedChildren', 'handedOffCount', 'profile',
-        'progress', 'activeSubagents', 'selection', 'external', 'truncated'])
+        'progress', 'activeSubagents', 'selection', 'external', 'truncated',
+        zh ? '调用方当前会话权限' : "caller session's own permission"])
         assert.ok(guide.includes(term), file + suffix + ' ' + term)
       assert.doesNotMatch(guide, zh ? /九个操作|十二个操作|共 9 个工具|共 12 个工具/ : /Nine operations|nine tools|Twelve operations|twelve tools|all 12 tools/)
     }
@@ -86,6 +96,14 @@ test('三套 Skill 与 CLI 参考覆盖进展查看、模型热改与已转交�
     // 核心规则在 SKILL.md，详细步骤在 session-workflows.md；红线与 selection 语义保持不变。
     assert.match(skill, /Match the caller's workspace/)
     assert.match(skill, /parent workspace/)
+    assert.match(skill, /Never grant DSH more authority than the caller agent's own current session has/)
+    assert.match(skill, /without asking first/)
+    assert.match(skill, /permissions\.defaultPreset/)
+    assert.match(skill, /dispatch`, `resume` and `configure`/)
+    assert.match(skill, /Act within caller authority and task scope/)
+    assert.match(skill, /exceeds the caller agent's own current session permissions/)
+    assert.match(skill, /raising the caller session's permission/)
+    assert.match(skill, /do not relay an approval via `respond` while your session remains restricted/)
     assert.match(skill, /only on the user's explicit decision/)
     assert.match(skill, /steer/)
     assert.match(skill, kind === 'cli' ? /--agent/ : /agentId/)
@@ -94,6 +112,11 @@ test('三套 Skill 与 CLI 参考覆盖进展查看、模型热改与已转交�
     assert.match(flows, /activeSubagents/)
     assert.match(flows, kind === 'cli' ? /--since-cursor/ : /sinceCursor/)
     assert.match(flows, /queued message/)
+    assert.match(flows, /caller session's own permission/)
+    const refGuide = read(dir + '/references/' + (kind === 'cli' ? 'commands.md' : kind === 'mcp' ? 'tools.md' : 'operations.md'))
+    const refTrouble = read(dir + '/references/' + (kind === 'http' ? 'connection.md' : 'troubleshooting.md'))
+    assert.match(refGuide, /caller session's own permission/)
+    assert.match(refTrouble, /caller session's own permission/)
   }
   // 退出码 2 与只读说明对齐 docs/CLI：不再限定 running，并注明含 stop/configure 快照。
   const commands = read('skills/whaleport-cli/references/commands.md')

@@ -67,7 +67,7 @@ On HTTP 200 check the operation status, a non-empty `runtimeErrors`, or the prov
 
 ## Interaction troubleshooting
 
-- If `permissions` cannot confirm the required preset, stop. Check `permission` on the receipt, `titleTruncated` for prefix space.
+- If `permissions` cannot confirm the required preset, stop; if it exceeds the caller session's own permission, list the restricted actions and ask the user first. Check `permission` on the receipt, `titleTruncated` for prefix space.
 - When the host enables the Client prefix, pass your own short `client` name (e.g. `Codex` or `Claude`) on every `dispatch` and on `resume` with `title`. You can omit it on `resume` without a title. If WhalePort reports `Client name is required`, add your own short name via `client` and retry the same request through the same channel.
 - For concurrent submissions or a busy session, inspect `status` before retrying. For an unknown or settled interaction (troubleshooting label `UNKNOWN_OR_SETTLED`, not a wire error code), refresh `pendingDetails`. The service reports “Interaction not found in this session or already settled.” Another responder may have won. Never replay a stale `respond` or guess between ambiguous continued calls.
 - **Approval handed off unexpectedly.** An unclaimed interaction moves to the DSH interface after 60 seconds when `autoHandoff` is on. `status`, `result`, `sessions` and `progress` never claim it; only `wait` does. A handed-off item cannot be withdrawn; the takeover rule in SKILL.md applies only to a pure root turn. Call `wait` once before asking the user, or pass `autoHandoff: false` when the user says only you may handle interactions.
