@@ -75,7 +75,8 @@ test('托管入口保留参数、标准输入、退出码，不依赖 PATH', (t)
   assert.equal(result.status, 7, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), { args, input })
   if (windows) {
-    const cp936 = spawnSync(process.env.ComSpec, ['/d', '/s', '/c', '"chcp 936 <nul >nul && "' + shim + '" "参数 空格" --flag"'], {
+    const chcp = '"' + join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'chcp.com') + '"'
+    const cp936 = spawnSync(process.env.ComSpec, ['/d', '/s', '/c', '"' + chcp + ' 936 <nul >nul && "' + shim + '" "参数 空格" --flag"'], {
       env: { ...process.env, PATH: '' }, windowsVerbatimArguments: true, input, encoding: 'utf8',
     })
     assert.ifError(cp936.error)
@@ -85,7 +86,7 @@ test('托管入口保留参数、标准输入、退出码，不依赖 PATH', (t)
     writeFileSync(inFile, input, 'utf8')
     const redir = spawnSync(
       process.env.ComSpec,
-      ['/d', '/s', '/c', '"chcp 936 <nul >nul && call "' + shim + '" "参数 空格" --flag < "' + inFile + '""'],
+      ['/d', '/s', '/c', '"' + chcp + ' 936 <nul >nul && call "' + shim + '" "参数 空格" --flag < "' + inFile + '""'],
       { env: { ...process.env, PATH: '' }, windowsVerbatimArguments: true, encoding: 'utf8' },
     )
     assert.ifError(redir.error)
