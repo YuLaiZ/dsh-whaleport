@@ -4,6 +4,22 @@
 
 本文件记录 `@yulaiz/dsh-whaleport`（大肥鱼码头）各版本的用户可见变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.3.0] - 2026-12-29
+
+### 简体中文
+
+- **工作区字段升级与精确派发（破坏性变更：`workspaces` 字段重命名）**：`workspaces` 返回字段统一升级为 `workspaceId`、`workspaceTitle`、`workspacePath`（原 `id`、`title`、`path`），新增 `sessionCount`（排除已归档会话），并在 DSH 0.4 下始终附带剔除主目录并去重的 `workspaceAdditionalDirectories`（DSH 0.3 省略）。`dispatch` 支持通过 `workspaceId` / `--workspace-id` 精确派发（与 `cwd` / `--cwd` 二选一互斥，回执附带命中的 `workspaceId`）；HTTP/MCP 下 `cwd` 由必填改为与 `workspaceId` 二选一（schema `required` 移除 `cwd`）；按 `cwd` 派发仅在唯一 `main-exact` 命中时直接派发，否则拒绝且不创建会话，并按 `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` 四层优先级全量返回候选（附 `match`、`matchedDirectory`、`sessionCount`）。
+- **`sessions` 支持按 `workspaceId` 筛选与归属标识**：新增可选参数 `workspaceId` / `--workspace-id`（与 `cwd` / `--cwd` 互斥），可在 DSH 0.4 同主目录多工作区下精确区分会话；返回的顶层会话在归属已登记工作区时附带 `workspaceId`。
+- **设置页迁移至 `plugins.bundle.config` 与速查表同步**：设置页入口由「设置 → 大肥鱼码头」迁移至「插件 → 大肥鱼码头 → 设置」（旧入口移除，保留顶部横幅与既有平铺布局），同步更新设置页内置 HTTP API 速查表及全部 13 个操作与字段的自动化契约检查。
+- **HTTP 未知路由返回 `404`（契约变更）与客户端/Windows 健壮性加固**：未知路径或操作名由原先的 `400` 改为直接返回 `404 {"error":"Unknown operation."}` 且不读取请求体；CLI 读取 `stdin` 改为异步流式实现（修复慢管道下可能因 `EAGAIN` 读取失败的问题）并在超过 1 MiB 时本地提前报错不发请求；Windows 连接文件原子替换在偶发 `EPERM`/`EACCES` 时增加短退避重试并在失败时清理临时文件；GitHub Actions CI 新增 `windows-latest` 回归任务。
+
+### English
+
+- **Workspace schema upgrade and exact dispatch (breaking change: `workspaces` fields renamed)**: `workspaces` now returns `workspaceId`, `workspaceTitle`, and `workspacePath` (previously `id`, `title`, and `path`), adds `sessionCount` (excluding archived sessions), and always includes deduplicated `workspaceAdditionalDirectories` with the main directory removed on DSH 0.4 (omitted on DSH 0.3). `dispatch` now accepts `workspaceId` / `--workspace-id` for exact targeting (mutually exclusive with `cwd` / `--cwd`; receipts include the matched `workspaceId`). On HTTP/MCP, `cwd` changed from required to one-of with `workspaceId` (removed from schema `required`). Path-based dispatch proceeds directly only on a unique `main-exact` match; otherwise it rejects without creating a session and returns all matching candidates ordered `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` (with `match`, `matchedDirectory`, and `sessionCount`).
+- **`sessions` filtering by `workspaceId` and ownership field**: Added optional `workspaceId` / `--workspace-id` (mutually exclusive with `cwd` / `--cwd`) to distinguish sessions across DSH 0.4 workspaces sharing a main directory; listed top-level sessions include `workspaceId` when assigned to a registered workspace.
+- **Settings migrated to `plugins.bundle.config` with quick-reference sync**: Settings moved from **Settings → WhalePort** to **Plugins → WhalePort → Settings** (removing the old entry while keeping the top banner and existing flat layout), updated the built-in HTTP API quick reference in Settings, and added automated contract checks covering all 13 operations and their input fields.
+- **HTTP `404` for unknown routes (contract change) and client/Windows hardening**: Unknown paths or operation names now return `404 {"error":"Unknown operation."}` directly instead of `400` without reading the request body; CLI `stdin` reading switched to async streaming (fixing potential `EAGAIN` read failures on slow pipes) and fails locally before sending requests when input exceeds 1 MiB; Windows atomic connection file replacement now retries transient `EPERM`/`EACCES` errors with short backoff and cleans up temporary files on failure; GitHub Actions CI now includes a `windows-latest` test job.
+
 ## [0.2.2] - 2026-12-28
 
 ### 简体中文
