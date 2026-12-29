@@ -282,6 +282,41 @@ test('双语 CLI、HTTP API 与 MCP 手册的参数表覆盖全部 13 个操作�
   }
 })
 
+test('三套 Skill 与会话工作流同步新开/复用会话取舍与子代理 prompt 约束', () => {
+  const paragraphs = {}
+  for (const kind of ['cli', 'mcp', 'http']) {
+    const dir = 'skills/whaleport-' + kind
+    const skill = read(dir + '/SKILL.md')
+    const flows = read(dir + '/references/session-workflows.md')
+    // CLI 用 --steer，MCP / HTTP 用 mode: "steer"；三套其余措辞必须一致。
+    const steer = kind === 'cli' ? '--steer' : 'mode: "steer"'
+    const other = kind === 'cli' ? 'mode: "steer"' : '--steer'
+    const before = skill.split('## Before sending\n')[1].split('\n## ')[0]
+    const paragraph = before.split('\n\n').find((p) => p.startsWith('**Choose new session vs. resume, and scope subagents.**'))
+    assert.ok(paragraph, dir + ' Before sending missing the dispatch/resume paragraph')
+    for (const term of ['`dispatch`', '`resume`', 'confirmation bias', 'idle or stopped', 'confirm it is idle', 'drifted', 'heavy', 'no protocol switch', 'nested parallelism', 'write conflicts', steer])
+      assert.ok(paragraph.includes(term), dir + ' Before sending missing ' + term)
+    assert.ok(!paragraph.includes(other), dir + ' Before sending mixes CLI and JSON steer forms')
+    paragraphs[kind] = paragraph.replaceAll(steer, 'steer')
+    const section = flows.split('## Choose between dispatch, resume, and subagents\n')[1]?.split('\n## ')[0]
+    assert.ok(section, dir + ' missing the dispatch/resume section')
+    for (const term of ['`dispatch`', '`resume`', 'confirmation bias', 'topic', 'idle or stopped', 'confirm it is idle', 'drifted', 'heavy', 'compact', 'no protocol switch', 'read-only research', 'multi-module', steer])
+      assert.ok(section.includes(term), dir + ' session-workflows missing ' + term)
+    assert.ok(!section.includes(other), dir + ' session-workflows mixes CLI and JSON steer forms')
+    const prompts = [...section.matchAll(/```text\n([^\n]+)\n```/g)].map(([, body]) => body)
+    assert.equal(prompts.length, 2, dir + ' expected two subagent prompt snippets')
+    assert.match(prompts[0], /^Do not start subagents\./)
+    assert.match(prompts[0], /other sessions/)
+    assert.match(prompts[1], /read-only research/)
+    assert.match(prompts[1], /subagents must not write files/)
+    // 收尾句与「不得为同一任务重复建会话」红线保持不变。
+    assert.match(skill, /Use `dispatch` for a new independent task\. Use `resume` to add an instruction to an existing idle conversation/)
+    assert.match(flows, /Do not create a new session for the same task/)
+  }
+  assert.equal(paragraphs.mcp, paragraphs.cli)
+  assert.equal(paragraphs.http, paragraphs.cli)
+})
+
 test('设置页内置 HTTP API 速查表覆盖全部 13 个操作及输入字段', () => {
   const client = read('src/client.js')
   const start = client.indexOf("className: 'wp-api-doc'")

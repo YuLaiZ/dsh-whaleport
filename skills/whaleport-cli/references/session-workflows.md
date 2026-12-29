@@ -1,5 +1,30 @@
 # Session workflows
 
+## Choose between dispatch, resume, and subagents
+
+Decide this before every send. `dispatch` always creates a new top-level session; `resume` continues an existing one, and `resume --steer` is the form that corrects a session while it is still running.
+
+| Situation | Use | Why |
+| --- | --- | --- |
+| A new independent task, or a different topic | `dispatch` | A fresh session starts with a clean context and no stale assumptions. |
+| An independent review of what another session just implemented | `dispatch` | The implementing session tends to confirm its own work; a fresh session avoids confirmation bias. |
+| The old session is idle or stopped, and has drifted from the task or its context has grown heavy | `dispatch` | More steering of a loaded context degrades results; restart with a concise brief instead. If it is still running, prefer `--steer` first, or `stop` it and confirm it is idle before dispatching a replacement. |
+| The same task continues and the earlier context still helps: a re-review after fixes, a follow-up question, the next step | `resume` on the idle session | The session already holds the task, the candidate version and the findings; rebuilding them costs more than it saves. |
+| A running session needs a correction | `resume SESSION --steer` | Steer the running root session in place instead of starting a parallel duplicate. |
+| The original session was interrupted or its context was compacted | `status`, then `resume` on the original ID | Apply Recover the original session below. Never `dispatch` again for the same task. |
+
+WhalePort has no protocol switch that controls DSH subagents; whether DSH starts them is decided by the prompt. Scope them in the task text. Forbid subagents for a small change, a task with concurrent file-write risk, or when you already run several DSH sessions in parallel, so nested parallelism and write conflicts stay out of the task:
+
+```text
+Do not start subagents. Do this task yourself in this session, and do not modify files that other sessions may be writing.
+```
+
+Allow them for large read-only research or independent multi-module analysis, where parallel readers do not compete for the same files:
+
+```text
+You may use subagents only for read-only research or independent analysis of separate modules. Keep every file change in this session; subagents must not write files.
+```
+
 ## Delegate an independent review
 
 Confirm the workspace root, model, effort, permitted actions, expected output, and who approves. Dispatch from the caller’s current workspace; when dispatch is rejected with candidate workspaces, pick the matching one by `workspaceId` and retry with `--workspace-id` instead of falling back to a shared parent workspace. Keep any read-only restrictions in the task itself. Start a new top-level session once.
