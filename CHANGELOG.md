@@ -13,6 +13,7 @@
 - **设置页迁移至 `plugins.bundle.config` 与速查表同步**：设置页入口由「设置 → 大肥鱼码头」迁移至「插件 → 大肥鱼码头 → 设置」（旧入口移除，保留顶部横幅与既有平铺布局），同步更新设置页内置 HTTP API 速查表及全部 13 个操作与字段的自动化契约检查。
 - **HTTP 未知路由返回 `404`（契约变更）与客户端/Windows 健壮性加固**：未知路径或操作名由原先的 `400` 改为直接返回 `404 {"error":"Unknown operation."}` 且不读取请求体；CLI 读取 `stdin` 改为异步流式实现（修复慢管道下可能因 `EAGAIN` 读取失败的问题）并在超过 1 MiB 时本地提前报错不发请求；Windows 连接文件原子替换在偶发 `EPERM`/`EACCES` 时增加短退避重试并在失败时清理临时文件；GitHub Actions CI 新增 `windows-latest` 回归任务。
 - **权限与审批上限规则升级**：三套 Skill 由默认只读演进为“最低够用预设 + 以调用方当前会话权限为上限”的三级审批模型（明确调用方边界判定方式与 `configure` 提权约束；调用方在自身权限与任务范围内可自主审批/拒绝，超出时升级用户），并同步更新工具描述层（`permission` / `decision` / `approve`）、CLI `--help` 与双语手册。
+- **HTTP 早错路径稳定化与安全边界测试**：修复 HTTP 早错路径（超 1 MiB 请求体、错误 Host/Origin、非 POST、未知路由等）未排空请求体导致的偶发连接重置（`EPIPE` / `ECONNRESET`），并补充对应安全边界回归测试。
 
 ### English
 
@@ -21,6 +22,7 @@
 - **Settings migrated to `plugins.bundle.config` with quick-reference sync**: Settings moved from **Settings → WhalePort** to **Plugins → WhalePort → Settings** (removing the old entry while keeping the top banner and existing flat layout), updated the built-in HTTP API quick reference in Settings, and added automated contract checks covering all 13 operations and their input fields.
 - **HTTP `404` for unknown routes (contract change) and client/Windows hardening**: Unknown paths or operation names now return `404 {"error":"Unknown operation."}` directly instead of `400` without reading the request body; CLI `stdin` reading switched to async streaming (fixing potential `EAGAIN` read failures on slow pipes) and fails locally before sending requests when input exceeds 1 MiB; Windows atomic connection file replacement now retries transient `EPERM`/`EACCES` errors with short backoff and cleans up temporary files on failure; GitHub Actions CI now includes a `windows-latest` test job.
 - **Caller-capped permission and approval policy**: Updated all three Skills from fixed read-only defaults to a "lowest sufficient preset + caller session permission ceiling" model (defining how callers derive their own boundary, covering `configure` upgrades, letting callers decide within their own authority and task scope, and escalating anything beyond it), and synced tool descriptions (`permission`, `decision`, `approve`), CLI `--help`, and bilingual guides.
+- **HTTP early-error hardening and security tests**: Drained request bodies with bounded limits on HTTP early-error paths (such as >1 MiB bodies, rejected Host/Origin, non-POST methods, and unknown routes) so clients reliably receive JSON errors instead of `EPIPE`/`ECONNRESET`, and added security boundary regression tests.
 
 ## [0.2.2] - 2026-12-28
 

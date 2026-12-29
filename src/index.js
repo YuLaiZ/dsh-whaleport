@@ -51,20 +51,65 @@ function closeServer(server) {
     server.closeAllConnections()
   })
 }
-function json(res, code, value) {
+function json(res, code, value, extra = {}) {
   if (res.destroyed || res.headersSent) return
-  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extra })
   res.end(JSON.stringify(value))
 }
+function drain(req, limit = 4 * 1024 * 1024, timeoutMs = 1000) {
+  if (!req || req.complete || typeof req.on !== 'function') return Promise.resolve(true)
+  return new Promise((resolve) => {
+    let seen = 0
+    let finished = false
+    const done = (ended) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      req.off('data', onData)
+      req.off('end', onEnd)
+      req.off('close', onAbort)
+      req.off('error', onAbort)
+      resolve(ended)
+    }
+    const onEnd = () => done(true)
+    const onAbort = () => done(false)
+    const onData = (chunk) => {
+      seen += chunk.length
+      if (seen >= limit) done(false)
+    }
+    const timer = setTimeout(onAbort, timeoutMs)
+    timer.unref?.()
+    req.on('data', onData)
+    req.once('end', onEnd)
+    req.once('close', onAbort)
+    req.once('error', onAbort)
+    req.resume?.()
+  })
+}
 async function read(req) {
-  if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json')
-    throw Error('Expected application/json.')
+  if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    const drained = await drain(req)
+    const err = Error('Expected application/json.')
+    if (!drained) err.close = true
+    throw err
+  }
   const chunks = []
   let size = 0
-  for await (const chunk of req) {
+  let big = false
+  const stream = typeof req.iterator === 'function' ? req.iterator({ destroyOnReturn: false }) : req
+  for await (const chunk of stream) {
     size += chunk.length
-    if (size > 1024 * 1024) throw Error('The request exceeds 1 MiB.')
+    if (size > 1024 * 1024) {
+      big = true
+      break
+    }
     chunks.push(chunk)
+  }
+  if (big) {
+    await drain(req)
+    const err = Error('The request exceeds 1 MiB.')
+    err.close = true
+    throw err
   }
   try {
     return JSON.parse(Buffer.concat(chunks).toString())
@@ -115,14 +160,21 @@ export function service(api, logger = console, options = {}) {
     const call = (name, args, signal) =>
       api[name](args, signal ? AbortSignal.any([signal, abort.signal]) : abort.signal, { source, profile, ...titleSettings(conf) })
     try {
-      if (req.headers.host !== loopback + ':' + conf.port || req.headers.origin)
-        return json(res, 403, { error: 'Only local non-browser requests are supported.' })
-      if (!authorized(req, conf.token)) return json(res, 401, { error: 'Invalid token.' })
-      if (req.method !== 'POST') return json(res, 405, { error: 'Expected POST.' })
+      if (req.headers.host !== loopback + ':' + conf.port || req.headers.origin) {
+        return json(res, 403, { error: 'Only local non-browser requests are supported.' }, (await drain(req)) ? {} : { Connection: 'close' })
+      }
+      if (!authorized(req, conf.token)) {
+        return json(res, 401, { error: 'Invalid token.' }, (await drain(req)) ? {} : { Connection: 'close' })
+      }
+      if (req.method !== 'POST') {
+        return json(res, 405, { error: 'Expected POST.' }, (await drain(req)) ? {} : { Connection: 'close' })
+      }
       let name
       if (req.url !== '/mcp') {
         name = /^\/v1\/([a-z]+)$/.exec(req.url)?.[1]
-        if (!name || !knownOperations.has(name)) return json(res, 404, { error: 'Unknown operation.' })
+        if (!name || !knownOperations.has(name)) {
+          return json(res, 404, { error: 'Unknown operation.' }, (await drain(req)) ? {} : { Connection: 'close' })
+        }
       }
       const body = await read(req)
       if (!authorized(req, conf.token) || abort.signal.aborted)
@@ -131,7 +183,7 @@ export function service(api, logger = console, options = {}) {
       validate(name, body)
       json(res, 200, await call(name, body))
     } catch (e) {
-      json(res, 400, { error: e.message, ...(Array.isArray(e.workspaces) ? { workspaces: e.workspaces } : {}) })
+      json(res, 400, { error: e.message, ...(Array.isArray(e.workspaces) ? { workspaces: e.workspaces } : {}) }, e.close ? { Connection: 'close' } : {})
     }
   }
   async function start(port, initializing) {

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn, execFileSync } from 'node:child_process'
 import { createServer } from 'node:net'
-import { createServer as createHttpServer } from 'node:http'
+import { createServer as createHttpServer, request as httpRequest } from 'node:http'
 import { once } from 'node:events'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -1350,4 +1350,96 @@ test('sessions 经 HTTP、MCP 与 CLI 透传 workspaceId，未知路由返回 40
   assert.match(await cli(['dispatch', '--model', task.model], oversized, 1), /Input on stdin exceeds 1 MiB\./)
   assert.match(await cli(['respond', 's-a', '--stdin'], oversized, 1), /Input on stdin exceeds 1 MiB\./)
   assert.equal(requests, 0)
+})
+
+test('HTTP 安全边界与早错路径稳定返回 JSON 错误', async (t) => {
+  const api = {
+    models: async () => [],
+    workspaces: async () => [],
+    permissions: async () => ({ available: false, defaultPreset: null, options: [] }),
+    sessions: async () => ({ sessions: [] }),
+    dispatch: async () => ({}),
+    resume: async () => ({}),
+    respond: async () => ({}),
+    status: async () => ({}),
+    wait: async () => ({}),
+    result: async () => ({}),
+    progress: async () => ({}),
+    stop: async () => ({}),
+    configure: async () => ({}),
+    releaseInteractions() {},
+  }
+  const entry = service(api)
+  t.after(() => entry.dispose())
+  await entry.ready
+  const { port } = await entry.update({ action: 'random' })
+  await entry.update({ action: 'start', port })
+  const token = read().token
+  const sendRaw = ({ method = 'POST', path = '/v1/sessions', headers = {}, body = '{}' }) =>
+    new Promise((resolve, reject) => {
+      const req = httpRequest({ host: '127.0.0.1', port, method, path, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, ...headers } }, (res) => {
+        const chunks = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () => {
+          try {
+            resolve({ status: res.statusCode, headers: res.headers, json: JSON.parse(Buffer.concat(chunks).toString()) })
+          } catch (e) {
+            reject(e)
+          }
+        })
+      })
+      req.on('error', reject)
+      if (body !== null) req.end(body)
+      else req.end()
+    })
+
+  // 1. 错误 Host（带 body）稳定返回 403 JSON。
+  const badHost = await sendRaw({ headers: { Host: 'localhost:' + port }, body: '{}' })
+  assert.equal(badHost.status, 403)
+  assert.deepEqual(badHost.json, { error: 'Only local non-browser requests are supported.' })
+
+  // 2. 非 POST 返回 405 JSON。
+  const badMethod = await sendRaw({ method: 'GET', path: '/v1/models', body: null })
+  assert.equal(badMethod.status, 405)
+  assert.deepEqual(badMethod.json, { error: 'Expected POST.' })
+
+  // 3. 读 body 过程中轮换 token，读完后二次校验返回 401 JSON。
+  const rotatedRes = await new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: '127.0.0.1', port, method: 'POST', path: '/v1/sessions', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token } },
+      (res) => {
+        const chunks = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString()) }))
+      },
+    )
+    req.on('error', reject)
+    req.flushHeaders()
+    req.write('{', () => {
+      setTimeout(async () => {
+        try {
+          await entry.update({ action: 'rotate' })
+          req.end('}')
+        } catch (e) {
+          req.destroy(e)
+          reject(e)
+        }
+      }, 50)
+    })
+  })
+  assert.equal(rotatedRes.status, 401)
+  assert.deepEqual(rotatedRes.json, { error: 'Token expired.' })
+
+  // 4. 已知路由发送 1.5 MiB 请求体（连续 3 次）稳定返回 400 JSON 而非 EPIPE/ECONNRESET。
+  const nextToken = read().token
+  const huge = JSON.stringify({ pad: 'x'.repeat(Math.ceil(1.5 * 1024 * 1024)) })
+  for (let i = 0; i < 3; i++) {
+    const started = Date.now()
+    const res = await sendRaw({ headers: { Authorization: 'Bearer ' + nextToken }, body: huge })
+    const elapsed = Date.now() - started
+    assert.equal(res.status, 400)
+    assert.equal(res.headers.connection, 'close')
+    assert.ok(elapsed < 900, 'expected fast 400 after draining, got ' + elapsed + 'ms')
+    assert.deepEqual(res.json, { error: 'The request exceeds 1 MiB.' })
+  }
 })
