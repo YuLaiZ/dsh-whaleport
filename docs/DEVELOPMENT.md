@@ -59,7 +59,7 @@ flowchart TB
 
 ## 兼容与验证
 
-插件要求 DSH 的 Node.js ≥22.15.0，并支持 DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`。DSH 0.3 从 `Workspace.path` 读取工作区主目录，DSH 0.4 读取默认环境的主目录，并通过 `environments.get` 返回附加目录（`workspaceAdditionalDirectories`，无附加目录为 `[]`；DSH 0.3 省略），同时统计排除归档后的 `sessionCount`。`workspaces` 统一返回 `workspaceId`、`workspaceTitle`、`workspacePath`、`workspaceAdditionalDirectories`（DSH 0.4）与 `sessionCount`。`dispatch` 支持 `cwd` 与 `workspaceId`（二选一互斥）：按 `cwd` 派发仅在恰好 1 个 `main-exact`（主目录精确匹配）命中时直接派发，否则拒绝并按 `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` 四层全量返回候选（含 `matchedDirectory`），由调用方改用 `workspaceId` 重试。
+插件要求 DSH 的 Node.js ≥22.15.0，并支持 DSH `>=0.3.0-rc.1 <0.5.0-0`。DSH 0.3 从 `Workspace.path` 读取工作区主目录，DSH 0.4 读取默认环境的主目录，并通过 `environments.get` 返回附加目录（`workspaceAdditionalDirectories`，无附加目录为 `[]`；DSH 0.3 省略），同时统计排除归档后的 `sessionCount`。`workspaces` 统一返回 `workspaceId`、`workspaceTitle`、`workspacePath`、`workspaceAdditionalDirectories`（DSH 0.4）与 `sessionCount`。`dispatch` 支持 `cwd` 与 `workspaceId`（二选一互斥）：按 `cwd` 派发仅在恰好 1 个 `main-exact`（主目录精确匹配）命中时直接派发，否则拒绝并按 `main-exact` → `additional-exact` → `main-ancestor` → `additional-ancestor` 四层全量返回候选（含 `matchedDirectory`），由调用方改用 `workspaceId` 重试。
 
 升级宿主时检查注入服务、模型解析、会话事件、子代理槽位、Workflow 持久事件、设置页加载和内置 Node.js 的定位与启动。
 
