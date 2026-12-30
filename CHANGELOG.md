@@ -4,6 +4,20 @@
 
 本文件记录 `@yulaiz/dsh-whaleport`（大肥鱼码头）各版本的用户可见变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.3.2] - 2026-12-30
+
+### 简体中文
+
+- **适配 DeepSeek Harness 0.4 超椭圆主题与圆角体系**：为设置页胶囊按钮、开关轨道/圆钮与成功状态提示补齐 `corner-shape: round`，并将按钮、数字输入框、代码块、分段控件与反馈提示卡片的圆角对齐宿主 `--dsw-radius-sm` / `--dsw-radius-md` 变量。
+- **补充带风险确认标记权限预设的提示词与文档说明**：针对 DSH 0.4.1 alpha 在 `permissions` 选项中新增的 `requiresConfirmation: true`（如实验性 `auto` 模式），同步更新工具参数描述、CLI `--help`、三套 Skill 及其参考文档、双语使用手册与回归校验，明确选用前须先向用户确认风险。
+- **简化宿主版本兼容范围**：将 `engines.dsh` 简化为连续区间 `>=0.3.0-rc.1 <0.5.0-0`（同时放行此前排除的 `0.4.0` 预览版），并同步双语开发文档。
+
+### English
+
+- **Adapt Settings UI to DeepSeek Harness 0.4 superellipse corners**: Added `corner-shape: round` to pill buttons, switch tracks/thumbs, and success pills in Settings, and aligned button, number input, code block, segmented control, and feedback card radii with host `--dsw-radius-sm` / `--dsw-radius-md` tokens.
+- **Document `requiresConfirmation: true` permission presets**: Updated tool descriptions, CLI `--help`, all three Skills and their references, bilingual guides, and regression tests so callers obtain the user's risk confirmation before selecting any permission preset marked `requiresConfirmation: true` (such as the experimental `auto` mode in DSH 0.4.1 alpha).
+- **Simplify DSH compatibility range**: Consolidated `engines.dsh` to the continuous range `>=0.3.0-rc.1 <0.5.0-0` (also allowing previously excluded `0.4.0` prereleases) and synced the bilingual development guides.
+
 ## [0.3.1] - 2026-12-29
 
 ### 简体中文
