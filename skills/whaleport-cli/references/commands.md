@@ -51,7 +51,7 @@ whaleport sessions --cwd "$PWD" --query review --limit 10
 ```
 
 Check `available`, `defaultPreset` and `options`. Passing a session ID also reports `current` when available.
-Both send commands accept `--permission PRESET` (option value within the caller session's own permission, never `custom`), `--title TEXT` (pins the title and stops automatic summaries), and `--client NAME` (short caller label in client mode).
+Both send commands accept `--permission PRESET` (option value within the caller session's own permission, never `custom`; an option with `requiresConfirmation: true` needs the user's risk confirmation first), `--title TEXT` (pins the title and stops automatic summaries), and `--client NAME` (short caller label in client mode).
 When the host enables the Client prefix, pass your own short `--client` name (e.g. `Codex` or `Claude`) on every `dispatch` and on `resume` with `--title`. You can omit it on `resume` without a title. Receipts may include `permission`, `title` and `titleTruncated`. The title limit is 80 UTF-8 bytes including the prefix.
 
 `sessions` lists recent top-level sessions by last activity without activating cold ones. `--cwd DIR` resolves to an absolute path and must equal the session workspace; `--workspace-id ID` filters by an exact workspace ID from `workspaces` (mutually exclusive with `--cwd`); `--query TEXT` matches titles case-insensitively; `--limit N` is 1 to 100 (default 20). Each item has `sessionId`, `title`, `cwd`, `workspaceId` when assigned to a registered workspace, `running` (the host's root boolean, not the aggregated `status`), `updatedAt`, and `interactionMode` / `autoHandoff` when WhalePort holds them in memory and `permission` when the session is mounted. Subagent, side and archived sessions are excluded.
@@ -159,7 +159,7 @@ A background question with `source: "continued"` appears in `pendingDetails` but
 
 Read `pendingDetails` first. Use `interactionId` for WhalePort requests. A transfer affects only that request. For `source: "desktop"`, respond in the DSH interface for this instance.
 
-Check `permissions` for `available`, `defaultPreset`, `options[].value` and optional `current.preset`. Omission leaves permissions to DSH. Inspect `pendingDetails` and send exactly one action with the root `sessionId`. Never approve actions or permission upgrades exceeding the caller session's own permission; escalate to the user instead.
+Check `permissions` for `available`, `defaultPreset`, `options[].value` and optional `current.preset`. An option carrying `requiresConfirmation: true` marks a preset that needs the user's explicit risk confirmation before you select it. Omission leaves permissions to DSH. Inspect `pendingDetails` and send exactly one action with the root `sessionId`. Never approve actions or permission upgrades exceeding the caller session's own permission; escalate to the user instead.
 
 - Tool approval: `decision` is `allow-once`, `reject` or `cancel`.
 - Question: use `selected` (unique exact labels) and/or `custom` for one question, or `answers` with one `{id, selected?, custom?}` per question. Respect `multiSelect`. Use `approve` for a single plan or permission decision. Only a declined plan accepts `feedback`. Permission questions require one exact label.

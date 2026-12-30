@@ -138,7 +138,7 @@ Options for dispatch, resume and configure:
   --auto-handoff | --no-auto-handoff
                                 Hand an unclaimed interaction to the DSH interface after 60 seconds
                                 (on by default for new sessions; resume and configure keep the old value)
-  --permission PRESET           Apply a listed session preset (never custom; never exceed the caller session's own permission)
+  --permission PRESET           Apply a listed session preset (never custom; never exceed the caller session's own permission; confirm risk with the user when requiresConfirmation: true)
 
 Options for dispatch:
   --cwd DIR                      Existing directory path matched against workspace main directories

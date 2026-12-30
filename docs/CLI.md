@@ -125,7 +125,7 @@ whaleport mcp [--profile NAME]
 
 | 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `SESSION` | 否 | 位置参数（顶层会话 ID） | — | 省略时仅列出可用预设目录；传入时同时查询 `current.preset`（已知非自定义预设另含 `sandbox`、`approval`）。 |
+| `SESSION` | 否 | 位置参数（顶层会话 ID） | — | 省略时仅列出可用预设目录；传入时同时查询 `current.preset`（已知非自定义预设另含 `sandbox`、`approval`）。`options[]` 中带 `requiresConfirmation: true` 的预设须先向用户确认风险后再选用。 |
 
 #### `sessions`
 
@@ -152,7 +152,7 @@ whaleport mcp [--profile NAME]
 | `--cwd DIR` | 二选一 | 路径字符串 | 未传 `--workspace-id` 时为当前目录 | 相对路径转为绝对路径并解析为物理路径。恰好 1 个工作区以该物理路径为主目录（`main-exact` 主目录精确匹配）时直接派发，即使存在父级工作区也不干扰；否则拒绝派发且不创建会话，按 `main-exact` → `additional-exact`（附加目录精确匹配）→ `main-ancestor`（主目录祖先）→ `additional-ancestor`（附加目录祖先）四层优先级全量召回候选（祖先按路径由近到远，同级按注册表顺序，同一工作区去重取最高优先级），错误中附 `workspaces` 候选，请从中选出正确工作区后改用 `--workspace-id` 重试。均未命中（0 个工作区覆盖该路径）或路径非绝对/不存在时，报错不附带候选。建议与调用方当前工作区保持一致，不要擅自上浮到公共父目录工作区。 |
 | `--workspace-id ID` | 二选一 | 非空字符串 | — | 直接使用 `workspaces` 返回的精确工作区 ID，与 `--cwd` 互斥；ID 不存在时报 `Unknown DSH workspaceId.`。 |
 | `--effort ID` | 否 | 非空字符串 | 模型默认值 | 须为 `--model` 支持的推理强度。 |
-| `--permission PRESET` | 否 | `permissions` 的 `options[].value` | 宿主默认 | 不能写入 `custom`，且不得超过调用方当前会话权限。只读评审建议显式传 `read-only`。 |
+| `--permission PRESET` | 否 | `permissions` 的 `options[].value` | 宿主默认 | 不能写入 `custom`，且不得超过调用方当前会话权限；带 `requiresConfirmation: true` 的预设须先向用户确认风险。只读评审建议显式传 `read-only`。 |
 | `--title TEXT` | 否 | 非空字符串 | 自动摘要 | 固定标题并关闭自动摘要，含前缀最多 80 个 UTF-8 字节；回执含 `title`、`titleTruncated`。 |
 | `--client NAME` | 条件必填 | 非空字符串 | — | 标题前缀默认加 `[WPort]`，顺序固定为「WPort → 客户端 → 接入方式」；开启并勾选「客户端」时必填。全选并传 `Codex` 显示 `[WPort][Codex][CLI]`。 |
 | `--interaction-mode` | 否 | `whaleport` \| `desktop` | `whaleport` | 控制后续审批和提问归属；`desktop` 表示当前 DSH 实例界面。 |
@@ -171,7 +171,7 @@ whaleport mcp [--profile NAME]
 | `SESSION` | 是 | 位置参数（顶层会话 ID） | — | 目标原会话 ID。 |
 | `--model PROVIDER/MODEL` | 否 | 非空字符串 | 沿用原会话模型 | 显式传入时须为 `models` 返回的完整路由。 |
 | `--effort ID` | 否 | 非空字符串 | 模型默认值 / 沿用 | 传 `--effort` 时必须同时传 `--model`。 |
-| `--permission PRESET` | 否 | `permissions` 的 `options[].value` | 不修改 | 不能写入 `custom`，且不得超过调用方当前会话权限。用 `whaleport permissions SESSION` 检查 `current.preset`。 |
+| `--permission PRESET` | 否 | `permissions` 的 `options[].value` | 不修改 | 不能写入 `custom`，且不得超过调用方当前会话权限；带 `requiresConfirmation: true` 的预设须先向用户确认风险。用 `whaleport permissions SESSION` 检查 `current.preset`。 |
 | `--title TEXT` | 否 | 非空字符串 | 不修改 | 显式传入时固定标题并关闭自动摘要，含前缀最多 80 个 UTF-8 字节。 |
 | `--client NAME` | 条件必填 | 非空字符串 | — | 勾选「客户端」前缀且显式传 `--title` 时必填；普通 `resume` 无需提供。 |
 | `--interaction-mode` | 否 | `whaleport` \| `desktop` | 保留内存旧值 | 插件重载后内存路由丢失，关心归属时请显式传入。 |
@@ -191,7 +191,7 @@ whaleport mcp [--profile NAME]
 | 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
 | `SESSION` | 是 | 位置参数（顶层会话 ID） | — | 目标顶层会话。 |
-| `--permission PRESET` | 至少一项 | `permissions` 的 `options[].value` | 不修改 | 禁止 `custom`，且不得超过调用方当前会话权限。改权限不会自动放行已挂起的请求，之后请重新查看 `pendingDetails`（若挂起的是 PTC `run_code` 工具审批，DSH 宿主切换沙箱模式时可能直接中止原工具调用）。随 DSH 会话持久化且仅作用于目标根会话。 |
+| `--permission PRESET` | 至少一项 | `permissions` 的 `options[].value` | 不修改 | 禁止 `custom`，且不得超过调用方当前会话权限；带 `requiresConfirmation: true` 的预设须先向用户确认风险。改权限不会自动放行已挂起的请求，之后请重新查看 `pendingDetails`（若挂起的是 PTC `run_code` 工具审批，DSH 宿主切换沙箱模式时可能直接中止原工具调用）。随 DSH 会话持久化且仅作用于目标根会话。 |
 | `--interaction-mode` | 至少一项 | `whaleport` \| `desktop` | 不修改 | 仅存于内存。切到 `desktop` 会把该会话下 WhalePort 持有的全部挂起项一次性转交当前实例的 DSH 界面（不受 `autoHandoff` 限制），回执含 `handedOffCount`；切回 `whaleport` 只接管后续新交互。 |
 | `--auto-handoff` / `--no-auto-handoff` | 至少一项 | 布尔开关（互斥） | 保留旧值 | 仅存于内存，插件重载后重置。 |
 | `--model PROVIDER/MODEL` | 至少一项 | 非空字符串 | 不修改 | 须为 `models` 返回的完整 `provider/model`；仅传 `--model` 时回落至该模型默认强度。 |

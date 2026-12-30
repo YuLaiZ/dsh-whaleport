@@ -120,7 +120,7 @@ print(call("models"))
 
 | 字段 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `sessionId` | 否 | 非空字符串 | — | 顶层会话 ID；省略仅返回预设目录，传入同时返回 `current`。 |
+| `sessionId` | 否 | 非空字符串 | — | 顶层会话 ID；省略仅返回预设目录，传入同时返回 `current`。`options[]` 中带 `requiresConfirmation: true` 的预设须先向用户确认风险后再选用。 |
 
 - **`sessions`**：
 
@@ -142,7 +142,7 @@ print(call("models"))
 | `model` | 是 | 非空字符串 | — | `models` 返回的完整 `provider/model` 路由。 |
 | `prompt` | 是 | 非空字符串 | — | 完整任务文本，保留换行与约束。 |
 | `effort` | 否 | 非空字符串 | 模型默认值 | 须为 `model` 支持的推理强度。 |
-| `permission` | 否 | 非空字符串 | 宿主默认 | 取自 `permissions` 的 `options[].value`，禁止 `custom`，且不得超过调用方当前会话权限。 |
+| `permission` | 否 | 非空字符串 | 宿主默认 | 取自 `permissions` 的 `options[].value`，禁止 `custom`，且不得超过调用方当前会话权限；带 `requiresConfirmation: true` 的预设须先向用户确认风险。 |
 | `title` | 否 | 非空字符串 | 自动摘要 | 固定标题并关闭自动摘要，含前缀最多 80 UTF-8 字节。 |
 | `client` | 条件必填 | 非空字符串 | — | 开启「客户端」标题前缀时必填（去方括号后最多保留 16 UTF-8 字节）。 |
 | `interactionMode` | 否 | `"whaleport"` \| `"desktop"` | `"whaleport"` | 控制后续新交互归属；`desktop` 表示当前 DSH 实例界面。 |
@@ -156,7 +156,7 @@ print(call("models"))
 | `prompt` | 是 | 非空字符串 | — | 追加的任务指令文本。 |
 | `model` | 否 | 非空字符串 | 沿用原会话模型 | 完整 `provider/model` 路由。 |
 | `effort` | 否 | 非空字符串 | 模型默认值 / 沿用 | 传 `effort` 时必须同时传 `model`。 |
-| `permission` | 否 | 非空字符串 | 不修改 | 取自 `permissions` 的 `options[].value`，禁止 `custom`，且不得超过调用方当前会话权限。 |
+| `permission` | 否 | 非空字符串 | 不修改 | 取自 `permissions` 的 `options[].value`，禁止 `custom`，且不得超过调用方当前会话权限；带 `requiresConfirmation: true` 的预设须先向用户确认风险。 |
 | `title` | 否 | 非空字符串 | 不修改 | 含前缀最多 80 UTF-8 字节。 |
 | `client` | 条件必填 | 非空字符串 | — | 开启「客户端」标题前缀且显式传入 `title` 时必填。 |
 | `interactionMode` | 否 | `"whaleport"` \| `"desktop"` | 保留内存旧值 | 插件重载后内存路由丢失。 |
@@ -170,7 +170,7 @@ print(call("models"))
 | 字段 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
 | `sessionId` | 是 | 非空字符串 | — | 目标顶层会话 ID。 |
-| `permission` | 至少一项 | 非空字符串 | 不修改 | 取自 `permissions` 的 `options[].value`，禁止 `custom`，且不得超过调用方当前会话权限。 |
+| `permission` | 至少一项 | 非空字符串 | 不修改 | 取自 `permissions` 的 `options[].value`，禁止 `custom`，且不得超过调用方当前会话权限；带 `requiresConfirmation: true` 的预设须先向用户确认风险。 |
 | `interactionMode` | 至少一项 | `"whaleport"` \| `"desktop"` | 不修改 | 切到 `desktop` 一次性转交该会话全部 WhalePort 挂起项。 |
 | `autoHandoff` | 至少一项 | 布尔值 | 保留旧值 | 仅存于内存，插件重载后重置。 |
 | `model` | 至少一项 | 非空字符串 | 不修改 | 完整 `provider/model`；仅传 `model` 回落至该模型默认强度。 |
@@ -233,8 +233,8 @@ print(call("models"))
 
 ## 权限、标题与接管
 
-- `permissions` 返回 `available`、`defaultPreset`、`options`。带顶层 `sessionId` 时还可读 `current.sessionId`、`current.preset`，已知非自定义预设另有 `sandbox`、`approval`。服务不可用时返回 `{"available":false,"defaultPreset":null,"options":[]}`。
-- `permission` 使用 `options[].value`，不能设置 `custom`，且不得超过调用方当前会话权限。省略时不改宿主权限。只读评审显式传 `read-only`。权限、改名或投递失败后，先核实会话状态再重试，已应用的权限或标题可能保留。
+- `permissions` 返回 `available`、`defaultPreset`、`options`（带 `requiresConfirmation: true` 的条目需用户确认风险）。带顶层 `sessionId` 时还可读 `current.sessionId`、`current.preset`，已知非自定义预设另有 `sandbox`、`approval`。服务不可用时返回 `{"available":false,"defaultPreset":null,"options":[]}`。
+- `permission` 使用 `options[].value`，不能设置 `custom`，且不得超过调用方当前会话权限；带 `requiresConfirmation: true` 的预设须先向用户确认风险。省略时不改宿主权限。只读评审显式传 `read-only`。权限、改名或投递失败后，先核实会话状态再重试，已应用的权限或标题可能保留。
 - `title` 固定标题并关闭自动摘要，显式设置后回执含 `title` 和 `titleTruncated`（宿主返回值与请求的带前缀标题不同）。含前缀最多 80 个 UTF-8 字节。新建时省略标题且前缀开启，自动标题生成后尝试补前缀，用户改名会取消补写。
 - 标题前缀支持多选，顺序固定为「WPort → 客户端 → 接入方式」。本地配置 `titlePrefixEnabled` 默认开启，`titlePrefixParts` 默认为 `["whaleport"]`。数组至少选一项，按 `whaleport`、`client`、`tool` 去重排序。旧版 `titlePrefixMode` 按单项读取。
 - 开启标题前缀并勾选「客户端」时，`dispatch` 和显式传入 `title` 的 `resume` 必须提供客户端短名 `client`。普通 `resume` 无需提供。短名去掉方括号后最多保留 16 个 UTF-8 字节。必填时，缺失或清洗后为空会返回 HTTP 400，不创建会话也不发送消息。全选示例为 `[WPort][Codex][HTTP]`。`/v1` 识别 `X-WhalePort-Source` 的 `cli` 和 `mcp`，其他按 HTTP 标记。标签仅供识别来源。

@@ -44,7 +44,7 @@ Omit `provider` to query all providers.
 {"sessionId":"session-123"}
 ```
 
-Use `{}` for the catalog (`available`, `defaultPreset`, `options`). A session ID also requests `current`. Stop if the required preset is unavailable; if it exceeds the caller session's own permission, list the restricted actions and ask the user first.
+Use `{}` for the catalog (`available`, `defaultPreset`, `options`). A session ID also requests `current`. Stop if the required preset is unavailable; if it exceeds the caller session's own permission, list the restricted actions and ask the user first. An option carrying `requiresConfirmation: true` marks a preset that needs the user's explicit risk confirmation before you select it.
 
 ### sessions
 
@@ -54,7 +54,7 @@ Use `{}` for the catalog (`available`, `defaultPreset`, `options`). A session ID
 
 All four fields are optional (`cwd` and `workspaceId` are mutually exclusive). `cwd` must be the absolute registered root of the session, `workspaceId` filters by an exact workspace ID from `workspaces`, `query` matches titles case-insensitively, and `limit` is 1 to 100 (default 20). The result is `{"sessions":[...]}` with `sessionId`, `title`, `cwd`, `workspaceId` when assigned to a registered workspace, `running` (the host's root boolean, not the aggregated `status`), `updatedAt`, and `interactionMode` / `autoHandoff` when held in memory and `permission` when mounted. Subagent, side and archived sessions are excluded. Use it only to locate a session; read details with `status`.
 
-Both `dispatch` and `resume` accept a `permission` from `options[].value` within the caller session's own permission (never `custom`), a `title` that pins the session and stops automatic summaries, a short `client` label for client prefixes, `interactionMode`, and `autoHandoff`. When the host enables the Client prefix, pass your own short `client` name (e.g. `Codex` or `Claude`) on every `dispatch` and on `resume` with `title`. You can omit it on `resume` without a title. Receipts can include `permission`, `interactionMode`, `autoHandoff`, `profile` and, for explicit titles, `title` and `titleTruncated`. The title limit is 80 UTF-8 bytes including the prefix.
+Both `dispatch` and `resume` accept a `permission` from `options[].value` within the caller session's own permission (never `custom`; an option with `requiresConfirmation: true` needs the user's risk confirmation first), a `title` that pins the session and stops automatic summaries, a short `client` label for client prefixes, `interactionMode`, and `autoHandoff`. When the host enables the Client prefix, pass your own short `client` name (e.g. `Codex` or `Claude`) on every `dispatch` and on `resume` with `title`. You can omit it on `resume` without a title. Receipts can include `permission`, `interactionMode`, `autoHandoff`, `profile` and, for explicit titles, `title` and `titleTruncated`. The title limit is 80 UTF-8 bytes including the prefix.
 
 - `interactionMode` is `whaleport` (dispatch default) or `desktop`. Omission on `resume` keeps the in-memory route, which is lost after a plugin reload.
 - `autoHandoff` toggles the 60-second handoff of unclaimed interactions to the DSH interface for this instance. New `whaleport` sessions default to `true`; omission on `resume` and `configure` keeps the old value.
@@ -152,7 +152,7 @@ A background question with `source: "continued"` appears in `pendingDetails` but
 
 Read `pendingDetails` first. Use `interactionId` for WhalePort requests. A transfer affects only that request. For `source: "desktop"`, respond in the DSH interface for this instance.
 
-Check `permissions` for `available`, `defaultPreset`, `options[].value` and optional `current.preset`. Omission leaves permissions to DSH. Inspect `pendingDetails` and send exactly one action with the root `sessionId`. Never approve actions or permission upgrades exceeding the caller session's own permission; escalate to the user instead.
+Check `permissions` for `available`, `defaultPreset`, `options[].value` and optional `current.preset`. An option carrying `requiresConfirmation: true` marks a preset that needs the user's explicit risk confirmation before you select it. Omission leaves permissions to DSH. Inspect `pendingDetails` and send exactly one action with the root `sessionId`. Never approve actions or permission upgrades exceeding the caller session's own permission; escalate to the user instead.
 
 - Tool approval: `decision` is `allow-once`, `reject` or `cancel`.
 - Question: use `selected` (unique exact labels) and/or `custom` for one question, or `answers` with one `{id, selected?, custom?}` per question. Respect `multiSelect`. Use `approve` for a single plan or permission decision. Only a declined plan accepts `feedback`. Permission questions require one exact label.

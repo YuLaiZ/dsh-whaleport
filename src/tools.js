@@ -28,7 +28,7 @@ const fields = {
   feedback: 'Optional feedback when declining a plan.',
   cancel: 'Cancel a blocking question.',
   handoffToDesktop: 'Transfer this interaction to the DSH interface once.',
-  permission: "Session permission preset from permissions. Never use custom, and never exceed the caller session's own permission.",
+  permission: "Session permission preset from permissions. Never use custom, and never exceed the caller session's own permission. Confirm the risk with the user before selecting a preset whose permissions option carries requiresConfirmation: true.",
   title: 'Explicit session title. Pins the title and disables automatic summaries. Limited to 80 UTF-8 bytes including the prefix.',
   client: 'Short caller name for client-based title prefixes.',
   cwd: 'Absolute existing directory path. Dispatches directly only when it matches exactly one workspace main directory; otherwise fails with ranked matching workspaces to retry with workspaceId. Mutually exclusive with workspaceId.',
@@ -64,7 +64,7 @@ const overrides = {
 const definitions = {
   models: ['List DSH model routes and supported reasoning efforts.', [], ['provider']],
   workspaces: ['List registered DSH workspaces with IDs, main paths, additional directories (DSH 0.4), and unarchived session counts.', []],
-  permissions: ['List available permission presets and optionally inspect a session.', [], ['sessionId']],
+  permissions: ["List available permission presets and optionally inspect a session. Options carrying requiresConfirmation: true need the user's risk confirmation before you select that preset.", [], ['sessionId']],
   dispatch: [
     'Create a top-level session and submit a task asynchronously. Save the returned sessionId.',
     ['model', 'prompt'],

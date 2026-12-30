@@ -120,7 +120,7 @@ All request bodies reject extra fields (`additionalProperties: false`); string f
 
 | Field | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
-| `sessionId` | No | Non-empty string | — | Top-level session ID; omit for catalog only, pass to also include `current`. |
+| `sessionId` | No | Non-empty string | — | Top-level session ID; omit for catalog only, pass to also include `current`. A preset with `requiresConfirmation: true` needs the user's risk confirmation before you select it. |
 
 - **`sessions`**:
 
@@ -142,7 +142,7 @@ All request bodies reject extra fields (`additionalProperties: false`); string f
 | `model` | Yes | Non-empty string | — | Exact `provider/model` route from `models`. |
 | `prompt` | Yes | Non-empty string | — | Full task text including line breaks and constraints. |
 | `effort` | No | Non-empty string | Model default | Effort ID supported by `model`. |
-| `permission` | No | Non-empty string | Host default | Value from `permissions` (`options[].value`); never `custom`, and never exceed the caller session's own permission. |
+| `permission` | No | Non-empty string | Host default | Value from `permissions` (`options[].value`); never `custom`, and never exceed the caller session's own permission; a preset with `requiresConfirmation: true` needs the user's risk confirmation first. |
 | `title` | No | Non-empty string | Auto summary | Pins title and disables automatic summaries; up to 80 UTF-8 bytes including prefix. |
 | `client` | Conditional | Non-empty string | — | Required when the Client prefix is enabled (up to 16 UTF-8 bytes after stripping brackets). |
 | `interactionMode` | No | `"whaleport"` \| `"desktop"` | `"whaleport"` | Routes future new interactions; `desktop` means the DSH interface for this instance. |
@@ -156,7 +156,7 @@ All request bodies reject extra fields (`additionalProperties: false`); string f
 | `prompt` | Yes | Non-empty string | — | Follow-up instruction text. |
 | `model` | No | Non-empty string | Keep current | Exact `provider/model` route. |
 | `effort` | No | Non-empty string | Model default / current | Requires `model` when provided. |
-| `permission` | No | Non-empty string | Unchanged | Value from `permissions` (`options[].value`); never `custom`, and never exceed the caller session's own permission. |
+| `permission` | No | Non-empty string | Unchanged | Value from `permissions` (`options[].value`); never `custom`, and never exceed the caller session's own permission; a preset with `requiresConfirmation: true` needs the user's risk confirmation first. |
 | `title` | No | Non-empty string | Unchanged | Up to 80 UTF-8 bytes including prefix. |
 | `client` | Conditional | Non-empty string | — | Required when the Client prefix is enabled and `title` is supplied. |
 | `interactionMode` | No | `"whaleport"` \| `"desktop"` | Keep in-memory route | Lost after plugin reload. |
@@ -170,7 +170,7 @@ All request bodies reject extra fields (`additionalProperties: false`); string f
 | Field | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
 | `sessionId` | Yes | Non-empty string | — | Target top-level session ID. |
-| `permission` | At least one | Non-empty string | Unchanged | Value from `permissions` (`options[].value`); never `custom`, and never exceed the caller session's own permission. |
+| `permission` | At least one | Non-empty string | Unchanged | Value from `permissions` (`options[].value`); never `custom`, and never exceed the caller session's own permission; a preset with `requiresConfirmation: true` needs the user's risk confirmation first. |
 | `interactionMode` | At least one | `"whaleport"` \| `"desktop"` | Unchanged | Switching to `desktop` hands every WhalePort-held pending item of that session over once. |
 | `autoHandoff` | At least one | Boolean | Keep old value | Memory only; resets on plugin reload. |
 | `model` | At least one | Non-empty string | Unchanged | Exact `provider/model`; `model` alone falls back to that model's default effort. |
@@ -233,8 +233,8 @@ Supply exactly one of `interactionId` or `callId`, and exactly one action group 
 
 ## Permissions, titles and routing
 
-- `permissions` returns `available`, `defaultPreset` and `options`. Supply a top-level `sessionId` for `current.sessionId` and `current.preset`. Known non-custom presets also expose `sandbox` and `approval`. An unavailable service returns `{"available":false,"defaultPreset":null,"options":[]}`.
-- Choose `permission` from `options[].value`. You cannot set `custom`, and never exceed the caller session's own permission. Omission leaves host permissions unchanged. Explicitly set `read-only` for reviews. Inspect the session after a preset, rename or delivery failure before retrying. Applied permissions or titles may persist.
+- `permissions` returns `available`, `defaultPreset` and `options` (entries with `requiresConfirmation: true` need the user's risk confirmation). Supply a top-level `sessionId` for `current.sessionId` and `current.preset`. Known non-custom presets also expose `sandbox` and `approval`. An unavailable service returns `{"available":false,"defaultPreset":null,"options":[]}`.
+- Choose `permission` from `options[].value`. You cannot set `custom`, and never exceed the caller session's own permission; a preset with `requiresConfirmation: true` needs the user's risk confirmation first. Omission leaves host permissions unchanged. Explicitly set `read-only` for reviews. Inspect the session after a preset, rename or delivery failure before retrying. Applied permissions or titles may persist.
 - `title` pins the title and disables automatic summaries. Explicit titles return `title` and `titleTruncated` (the host result differs from the prefixed request). Allow 80 UTF-8 bytes including the prefix. On new sessions without a title, WhalePort tries to prefix the generated title if enabled. A manual rename cancels this step.
 - Select multiple prefix tags in the fixed order WPort → Client → Method. In local settings, `titlePrefixEnabled` defaults to true and `titlePrefixParts` defaults to `["whaleport"]`. The array must be nonempty. WhalePort removes duplicates and orders tags by `whaleport`, `client`, then `tool`. Legacy `titlePrefixMode` counts as one selection.
 - When the Client prefix is enabled, `dispatch` and `resume` with an explicit `title` require a short `client` name. You can omit it on `resume` without a title. WhalePort strips square brackets and keeps up to 16 UTF-8 bytes. If a required name is missing or empty after cleaning, the API returns HTTP 400 before creating a session or sending a message. With all three selected, an example is `[WPort][Codex][HTTP]`. On `/v1`, `X-WhalePort-Source` recognizes `cli` and `mcp` and otherwise uses HTTP. Tags are for attribution only.
