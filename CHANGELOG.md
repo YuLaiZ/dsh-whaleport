@@ -4,6 +4,24 @@
 
 本文件记录 `@yulaiz/dsh-whaleport`（大肥鱼码头）各版本的用户可见变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.4.0] - 2026-12-31
+
+### 简体中文
+
+> 🎉 咕噜咕噜～大肥鱼祝你 2027 新年快乐！✨ 你的习惯小本本我都背熟啦，新的一年尽管甩活过来，保准一条鱼干出三份活，少掉头发多摸鱼 🐳
+
+- **新增共享调用偏好自定义与三通道读写接口**：新增 `~/.dsh/whaleport/preferences.md`（纯 Markdown，上限 16 KiB，支持受限读取、UTF-8 BOM/CRLF 规范化、基于 `.recover` 互斥恢复的跨进程写锁与原子替换）；新增 `preferences`（只读）与 `setPreferences`（写入）分离操作（总操作数 `13 → 15`，全工具标注 `readOnlyHint`，其中 `wait` 因领取审批并停计时标为 `false`）；CLI 新增 `whaleport preferences`（含 `--set` 拒绝空白 stdin 与 `--clear` 强校验 `--expected-version` 防误清空）；`permissions` 顶层新增 `preferencesVersion` / `preferencesError` 提醒位，保留 `models` / `workspaces` 原数组结构。
+- **设置页新增「调用偏好」卡片与按实例独立的外部写入开关**：外部写入开关（`preferencesWritable`）默认关闭并明确提示仅作用于当前实例；支持字数显示（`0 字` / `N 字 · 未保存`）、超过 4 KiB 占比提醒、超过 16 KiB 阻止保存、独立草稿保护（切换开关、刷新、重载失败与版本冲突均保留草稿）及本地路径展示；同步更新设置页总览截图。
+- **更新三套 Skill、双语手册与精简 README 核心特色**：补充两层优先级（偏好不构成额外授权）、旧版服务兼容发现链路（先查 `permissions`）、不向 `dispatch` 隐式注入与受控写入/提前判断 `editable` 规则；补充开发文档与 Skill 排障参考；精简并润色中英文 `README` 核心特色并新增「调用偏好（可选）」使用说明。
+
+### English
+
+> 🎉 Bloop bloop~ Happy New Year 2027 from Whale-chan! ✨ I've got your little habit notebook memorized—keep tossing tasks my way this year, and I'll handle three jobs at once while you kick back 🐳
+
+- **Add shared dispatch preferences across CLI, MCP, and HTTP API**: Added `~/.dsh/whaleport/preferences.md` (plain Markdown, 16 KiB limit, bounded raw read, UTF-8 BOM/CRLF normalization, and a cross-process write lock using `.recover` mutual exclusion plus atomic replacement). Added separate `preferences` (read-only) and `setPreferences` (write) operations (13 → 15 operations total, with `readOnlyHint` annotations across all tools—`wait` is `false` because it claims pending approvals and stops the handoff timer). Added `whaleport preferences` on the CLI (`--set` rejects blank stdin; `--clear` requires `--expected-version`). Attached `preferencesVersion` / `preferencesError` on `permissions` while preserving the array shapes of `models` and `workspaces`.
+- **Add Dispatch preferences Settings card and per-instance write toggle**: External writes (`preferencesWritable`) default to off with clear instance-scoped copy. Includes character counting (`0 chars` / `N chars · Unsaved`), a usage-percentage warning above 4 KiB, blocking save above 16 KiB, independent draft protection across switch toggles, refreshes, reload errors, and version conflicts, plus local path display and an updated Settings overview screenshot.
+- **Update Skills, bilingual docs, and README highlights**: Documented the two-layer priority model (preferences never grant authorization), older-server compatibility discovery via `permissions`, no implicit prompt injection into `dispatch`, and controlled editing with pre-checked `editable` plus instance `profile`. Updated development and troubleshooting references, tightened the bilingual README highlights, and added an optional Dispatch preferences usage section.
+
 ## [0.3.2] - 2026-12-30
 
 ### 简体中文
