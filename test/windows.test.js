@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resolveComponentPaths, renderShim, editWindowsUserPath } from '../src/local.js'
+import { resolveComponentPaths, renderShim, editWindowsUserPath, normalizePreferences, preferencesVersionOf } from '../src/local.js'
 import { replaceFile } from '../src/index.js'
 
 test('Windows 使用托管 cmd，源为 ESM，三个 Skill 仍安装到用户共享目录', () => {
@@ -162,4 +162,12 @@ test('replaceFile 在 Windows 偶发 EPERM/EACCES 时重试，失败或非 Windo
     assert.deepEqual(waits, [])
     assert.equal(existsSync(source), false)
   }
+})
+
+test('偏好文本规范化处理 UTF-8 BOM 与 CRLF，Windows 与 POSIX 计算出相同版本号', () => {
+  const win = normalizePreferences('\uFEFF第一行 "引号"\r\n第二行 & %PATH%\r第三行')
+  const posix = normalizePreferences('第一行 "引号"\n第二行 & %PATH%\n第三行')
+  assert.equal(win, posix)
+  assert.equal(preferencesVersionOf(win), preferencesVersionOf(posix))
+  assert.equal(preferencesVersionOf(normalizePreferences('\uFEFF  \r\n\t  ')), null)
 })

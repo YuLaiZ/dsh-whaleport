@@ -1,9 +1,15 @@
 import { createServer } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
-import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
-import { connectionPath, normalizeProfile, home, install, links, readConnection, refreshShim, runtimeNode, titleDefaults, titleSettings, uninstall, validPort } from './local.js'
+import {
+  connectionPath, normalizeProfile, home, install, links,
+  preferencesDefaults, preferencesPath, preferencesSettings,
+  readConnection, readPreferences, refreshShim, replaceFile,
+  runtimeNode, titleDefaults, titleSettings, uninstall, validPort, writePreferences,
+} from './local.js'
+export { replaceFile } from './local.js'
 import { operations } from './core.js'
 import { tools, validate } from './tools.js'
 import mcp from './mcp.cjs'
@@ -11,29 +17,10 @@ import mcp from './mcp.cjs'
 const loopback = '127.0.0.1'
 const knownOperations = new Set(tools.map((t) => t.name))
 const secret = () => randomBytes(32).toString('hex')
-const pauseBuf = new Int32Array(new SharedArrayBuffer(4))
-const defaultPause = (ms) => { Atomics.wait(pauseBuf, 0, 0, ms) }
 function authorized(req, token) {
   const supplied = Buffer.from(req.headers.authorization ?? '')
   const expected = Buffer.from('Bearer ' + token)
   return supplied.length === expected.length && timingSafeEqual(supplied, expected)
-}
-// dispose() 需同步落盘且保存低频；Windows 偶发文件锁时最多同步重试 4 次（累计 ≤ 150ms）。
-export function replaceFile(source, target, { platform = process.platform, rename = renameSync, wait = defaultPause } = {}) {
-  const delays = [15, 30, 45, 60]
-  for (let attempt = 0; ; attempt++) {
-    try {
-      rename(source, target)
-      return
-    } catch (e) {
-      if (platform === 'win32' && (e.code === 'EPERM' || e.code === 'EACCES') && attempt < delays.length) {
-        wait(delays[attempt])
-        continue
-      }
-      try { unlinkSync(source) } catch {}
-      throw e
-    }
-  }
 }
 function saveConnection(connection, conf) {
   mkdirSync(dirname(connection), { recursive: true, mode: 0o700 })
@@ -140,10 +127,18 @@ export function service(api, logger = console, options = {}) {
     conf = readConnection(connection)
   } catch (e) {
     const missing = e.code === 'ENOENT'
-    conf = { ...titleDefaults, port: defaultPort, enabled: missing, token: secret() }
+    conf = { ...titleDefaults, ...preferencesDefaults, port: defaultPort, enabled: missing, token: secret() }
     if (!missing) {
       broken = true
       error = 'Cannot read the connection settings. Start the service to rebuild them, then update client tokens.'
+    }
+  }
+  const readPreferencesState = () => {
+    try {
+      const { content, version } = readPreferences(options.preferencesFile)
+      return { content, version, error: null }
+    } catch (e) {
+      return { content: '', version: null, error: e.message }
     }
   }
   function stop() {
@@ -158,7 +153,13 @@ export function service(api, logger = console, options = {}) {
     const header = req.headers['x-whaleport-source']
     const source = req.url === '/mcp' ? 'mcp' : ['cli', 'mcp'].includes(header) ? header : 'http'
     const call = (name, args, signal) =>
-      api[name](args, signal ? AbortSignal.any([signal, abort.signal]) : abort.signal, { source, profile, ...titleSettings(conf) })
+      api[name](args, signal ? AbortSignal.any([signal, abort.signal]) : abort.signal, {
+        source,
+        profile,
+        ...titleSettings(conf),
+        isPreferencesWritable: () => preferencesSettings(conf).preferencesWritable,
+        ...(options.preferencesFile !== undefined ? { preferencesFile: options.preferencesFile } : {}),
+      })
     try {
       if (req.headers.host !== loopback + ':' + conf.port || req.headers.origin) {
         return json(res, 403, { error: 'Only local non-browser requests are supported.' }, (await drain(req)) ? {} : { Connection: 'close' })
@@ -171,7 +172,7 @@ export function service(api, logger = console, options = {}) {
       }
       let name
       if (req.url !== '/mcp') {
-        name = /^\/v1\/([a-z]+)$/.exec(req.url)?.[1]
+        name = /^\/v1\/([a-zA-Z]+)$/.exec(req.url)?.[1]
         if (!name || !knownOperations.has(name)) {
           return json(res, 404, { error: 'Unknown operation.' }, (await drain(req)) ? {} : { Connection: 'close' })
         }
@@ -253,6 +254,17 @@ export function service(api, logger = console, options = {}) {
       const next = { ...conf, ...titleSettings(input) }
       save({ ...next, active: !!listener?.listening })
       conf = next
+    } else if (action === 'preferencesWritable') {
+      if (broken) throw Error(error)
+      const next = { ...conf, ...preferencesSettings(input) }
+      save({ ...next, active: !!listener?.listening })
+      conf = next
+    } else if (action === 'savePreferences') {
+      await writePreferences({
+        content: input.content,
+        expectedVersion: input.expectedVersion,
+        ...(options.preferencesFile !== undefined ? { file: options.preferencesFile } : {}),
+      })
     } else if (action === 'token') {
       if (broken) throw Error('Cannot read the connection settings. Start the service to rebuild them, then update client tokens.')
     } else if (action === 'install') {
@@ -274,6 +286,9 @@ export function service(api, logger = console, options = {}) {
     }
     return {
       ...titleSettings(conf),
+      ...preferencesSettings(conf),
+      preferencesPath: options.preferencesFile ?? preferencesPath,
+      preferences: readPreferencesState(),
       enabled: conf.enabled,
       port: conf.port,
       url,

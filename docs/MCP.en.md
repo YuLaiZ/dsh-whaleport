@@ -14,7 +14,7 @@ If you want AI assistants to follow the dispatch, permission, approval, and long
 
 ### Choose a transport
 
-Both transports expose the exact same thirteen tools:
+Both transports expose the exact same fifteen tools:
 
 | Transport | Best for | Setup |
 | --- | --- | --- |
@@ -85,7 +85,7 @@ Update the configuration and reconnect whenever the port or token changes. This 
 
 After saving your client settings and restarting/reloading the client:
 
-1. Confirm that `whaleport` exposes all 13 tools: `workspaces`, `models`, `permissions`, `sessions`, `dispatch`, `resume`, `configure`, `stop`, `status`, `progress`, `wait`, `result`, and `respond`.
+1. Confirm that `whaleport` exposes all 15 tools: `workspaces`, `models`, `permissions`, `sessions`, `dispatch`, `resume`, `configure`, `stop`, `status`, `progress`, `wait`, `result`, `respond`, `preferences`, and `setPreferences`.
 2. Ask your AI assistant to list your current DSH workspaces and available models and confirm a real list comes back (a tool list alone under `stdio` does not verify DSH connectivity).
 
 ## Full tool and parameter reference
@@ -96,13 +96,15 @@ After saving your client settings and restarting/reloading the client:
 - All string fields must contain non-whitespace text; request bodies are capped at 1 MiB.
 - A single MCP `wait` call is capped at 30 minutes (`timeoutMs` integer `1`–`1800000`).
 
-### Overview of all thirteen tools
+### Overview of all fifteen tools
 
 | Tool | Purpose | Required | Optional |
 | --- | --- | --- | --- |
 | `workspaces` | List registered workspaces | None | None |
 | `models` | List model routes and supported reasoning efforts | None | `provider` |
-| `permissions` | List permission presets and optionally inspect a session | None | `sessionId` |
+| `permissions` | List permission presets, optional session preset, and `preferencesVersion` / `preferencesError` | None | `sessionId` |
+| `preferences` | Read shared dispatch preferences, version, editability, and `profile` | None | None |
+| `setPreferences` | Update or clear shared dispatch preferences with optimistic version checking | `content`, `expectedVersion` | None |
 | `sessions` | List top-level unarchived sessions lightly by recent activity | None | `cwd`, `workspaceId`, `query`, `limit` |
 | `dispatch` | Create a top-level session and submit a task asynchronously | `cwd` / `workspaceId` (exactly one), `model`, `prompt` | `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
 | `resume` | Send a new instruction to an idle session, or steer a running session with `mode: steer` | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff`, `mode` |
@@ -131,6 +133,19 @@ No parameters (pass `{}`). Returns registered DSH workspaces, each with `workspa
 | Argument | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
 | `sessionId` | No | Non-empty string | — | Top-level session ID. Pass `{}` for catalog only; pass a session ID to also read `current.preset` (`sandbox` and `approval` for known non-custom presets). A preset with `requiresConfirmation: true` needs the user's risk confirmation before you select it. |
+
+#### `preferences`
+
+No parameters (pass `{}`, annotated `readOnlyHint: true`). Returns `{ content, version, editable, profile }`.
+
+#### `setPreferences`
+
+Annotated `readOnlyHint: false`. Requires enabling the per-instance external-edit toggle in WhalePort settings (default off). Preferences are free-form text interpreted by calling agents rather than enforced server-side or injected into downstream prompts.
+
+| Argument | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `content` | Yes | String (empty allowed) | None | Full Markdown text (max 16 KiB UTF-8); empty or whitespace clears and deletes the file. |
+| `expectedVersion` | Yes | 16-char lowercase hex or `null` | None | Current logical version; `null` when missing, empty, or whitespace-only. |
 
 #### `sessions`
 

@@ -1,4 +1,4 @@
-import { titleSettings } from './local.js'
+import { inspectPreferences, readPreferences, titleSettings, writePreferences } from './local.js'
 import { interactionGate, questionsOf, answerOf } from './gate.js'
 import { validate } from './tools.js'
 import { realpathSync, statSync } from 'node:fs'
@@ -445,7 +445,7 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
     const permission = agent && ctx.get?.('permissionPresets')?.current(agent.session)
     return permission ? { permission } : {}
   }
-  async function permissions({ sessionId } = {}) {
+  async function permissions({ sessionId } = {}, _signal, settings = {}) {
     let agent
     if (sessionId !== undefined) {
       const resolved = await controller.resolveAgent(text(sessionId, 'sessionId'))
@@ -453,10 +453,11 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       if (!agent) throw resolved.error ?? Error('Session unavailable.')
       requireRoot(agent.session.header)
     }
+    const prefState = inspectPreferences(settings.preferencesFile)
     const presets = ctx.get?.('permissionPresets')
-    if (!presets) return { available: false, defaultPreset: null, options: [] }
+    if (!presets) return { available: false, defaultPreset: null, options: [], ...prefState }
     const { defaultPreset, options } = presets.catalog()
-    const result = { available: true, defaultPreset, options }
+    const result = { available: true, defaultPreset, options, ...prefState }
     if (agent) {
       const preset = presets.current(agent.session)
       result.current = { sessionId, preset }
@@ -466,6 +467,34 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
       }
     }
     return result
+  }
+  async function preferences(_input = {}, _signal, settings = {}) {
+    const { content, version } = readPreferences(settings.preferencesFile)
+    return {
+      content,
+      version,
+      editable: Boolean(settings.isPreferencesWritable?.()),
+      profile: settings.profile ?? 'desktop',
+    }
+  }
+  async function setPreferences({ content, expectedVersion }, _signal, settings = {}) {
+    const profile = settings.profile ?? 'desktop'
+    const checkWritable = () => {
+      if (!settings.isPreferencesWritable?.())
+        throw Error(`External preference edits are disabled in WhalePort settings (${profile}).`)
+    }
+    const { content: nextContent, version } = await writePreferences({
+      content,
+      expectedVersion,
+      file: settings.preferencesFile,
+      checkWritable,
+    })
+    return {
+      content: nextContent,
+      version,
+      editable: Boolean(settings.isPreferencesWritable?.()),
+      profile,
+    }
   }
   const submitting = new Set()
   // 统一的工作区视图。DSH 0.4（存在 defaultEnvironmentId 且 environments.get 可用）始终返回附加目录：
@@ -1149,6 +1178,8 @@ export function operations(ctx, { poll = 1000, grace = 4000, fallbackMs = 8000, 
     models,
     workspaces,
     permissions,
+    preferences,
+    setPreferences,
     progress,
     respond,
     sessions,

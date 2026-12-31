@@ -83,6 +83,7 @@ whaleport wait SESSION [--timeout-ms MS | --until-done]
 whaleport result SESSION
 whaleport respond SESSION (--interaction-id ID | --call-id ID) ACTION
 whaleport respond [SESSION] --stdin
+whaleport preferences [--set [--content TEXT] [--expected-version VER] | --clear --expected-version VER]
 whaleport install cli|whaleport-cli|whaleport-mcp|whaleport-http
 whaleport mcp [--profile NAME]
 ```
@@ -99,7 +100,7 @@ whaleport mcp [--profile NAME]
 
 ## Operations and full parameter tables
 
-All 13 operation commands print JSON to `stdout`.
+All 15 underlying operations (exposed as 14 CLI subcommands, where `preferences` covers both reading and `setPreferences` writes/clears) print JSON to `stdout`.
 
 ### Discovery: `workspaces` / `models` / `permissions` / `sessions`
 
@@ -125,7 +126,22 @@ No parameters. Returns the registered DSH workspaces array, one item per workspa
 
 | Option | Required | Type / values | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
-| `SESSION` | No | Positional (top-level session ID) | — | Omit to list available presets only; pass to also read `current.preset` (`sandbox` and `approval` for known non-custom presets). A preset with `requiresConfirmation: true` needs the user's risk confirmation before you select it. |
+| `SESSION` | No | Positional (top-level session ID) | — | Omit to list available presets only; pass to also read `current.preset` (`sandbox` and `approval` for known non-custom presets). A preset with `requiresConfirmation: true` needs the user's risk confirmation before you select it. Responses also include `preferencesVersion` (logical version, `null` when unset/empty) or `preferencesError` on read failure (discard any cached preferences when present). |
+
+#### `preferences`
+
+Reads the shared plain-Markdown dispatch preferences (`~/.dsh/whaleport/preferences.md`) and returns `{ content, version, editable, profile }`. `version` is `null` when missing, empty, or whitespace-only. Do not pass write flags when reading.
+
+#### `setPreferences`
+
+The CLI invokes `setPreferences` through `whaleport preferences --set` or `whaleport preferences --clear` (requires enabling the per-instance external-edit toggle in WhalePort settings, default off). Preferences are free-form text interpreted by calling agents rather than enforced server-side or injected into downstream prompts.
+
+| Option | Required | Type / values | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `--set` | One of two | Boolean flag | — | Save preferences; mutually exclusive with `--clear`; rejects blank content to prevent accidental clears from empty stdin. |
+| `--clear` | One of two | Boolean flag | — | Clear preferences; mutually exclusive with `--set` and `--content`; requires explicit `--expected-version`. |
+| `--content TEXT` | No | String | stdin | Full Markdown content (max 16 KiB UTF-8; strips leading BOM and normalizes CRLF on read/write). |
+| `--expected-version VER` | Required for `--clear` | 16-char lowercase hex | `null` when omitted on `--set` | Current logical version; rejected on mismatch. |
 
 #### `sessions`
 

@@ -2,7 +2,7 @@ window.__ModuleLoader__.load({
   id: '@yulaiz/dsh-whaleport',
   factory(require) {
     const PACKAGE_NAME = '@yulaiz/dsh-whaleport'
-    const { createElement: h, useState, useEffect } = require('react')
+    const { createElement: h, useState, useEffect, useRef } = require('react')
     const names = { cli: 'CLI', 'whaleport-cli': 'CLI Skill', 'whaleport-mcp': 'MCP Skill', 'whaleport-http': 'HTTP API Skill' }
     const isChinese = (lang) => /^zh(?:-|$)/i.test(lang)
     const documentChinese = () => typeof document !== 'undefined' && isChinese(document.documentElement.lang)
@@ -20,6 +20,14 @@ window.__ModuleLoader__.load({
       ['需要 application/json。', 'Expected application/json.'],
       ['请求超过 1 MiB。', 'The request exceeds 1 MiB.'],
       ['无效的 JSON。', 'Invalid JSON.'],
+      ['调用偏好设置无效。', 'Invalid preferences settings.'],
+      ['无法读取调用偏好文件。', 'Cannot read preferences file.'],
+      ['调用偏好文件不是有效的 UTF-8 编码。', 'Preferences file is not valid UTF-8.'],
+      ['调用偏好超过 16 KiB 上限。', 'Preferences exceed the 16 KiB limit.'],
+      ['调用偏好正在被其他实例写入，请稍后重试。', 'Preferences are busy. Try again shortly.'],
+      ['调用偏好已被其他入口修改。你的草稿已保留，可先查看或重新加载最新版本后再保存。', 'Preferences changed. Reload preferences and try again.'],
+      ['参数无效：content。', 'Invalid argument: content'],
+      ['参数无效：expectedVersion。', 'Invalid argument: expectedVersion'],
     ].map(([zh, en]) => [en, zh]))
     function chineseError(message) {
       const prefix = 'The target already exists or cannot be checked. Inspect '
@@ -68,6 +76,10 @@ window.__ModuleLoader__.load({
         padding:2px 9px;font-size:12px;font-weight:600}
       .wp-settings .wp-actions {display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end;margin-left:auto}
       .wp-settings .wp-error {color:light-dark(#b03b25,#ff9888)}
+      .wp-settings .wp-warn {color:light-dark(#9a6700,#e3b341);font-size:12px;margin:5px 0}
+      .wp-settings .wp-pref-text {width:100%;min-height:110px;resize:vertical;box-sizing:border-box;
+        font:12px/1.6 ui-monospace,monospace;padding:8px 10px;margin-top:8px;color:inherit;
+        background:transparent;border-radius:var(--dsw-radius-md,9px);border:1px solid var(--dsw-alias-border-l3,#8885)}
       .wp-settings summary {cursor:pointer;font-weight:600;padding:6px 0}
       .wp-settings details {margin-top:8px}
       .wp-settings .wp-segments {display:flex;gap:2px;padding:2px;border-radius:var(--dsw-radius-md,9px);max-width:100%;
@@ -175,6 +187,26 @@ window.__ModuleLoader__.load({
       const [confirm, setConfirm] = useState(false)
       const [tab, setTab] = useState('cli')
       const [mode, setMode] = useState('stdio')
+      const [prefDraft, setPrefDraft] = useState('')
+      const [prefBaseVersion, setPrefBaseVersion] = useState(null)
+      const [prefDirty, setPrefDirty] = useState(false)
+      const [prefConflict, setPrefConflict] = useState(false)
+      const [prefLoaded, setPrefLoaded] = useState(false)
+      const prefDirtyRef = useRef(false)
+      const prefLoadedRef = useRef(false)
+      const updatePrefDirty = (dirty) => {
+        prefDirtyRef.current = dirty
+        setPrefDirty(dirty)
+      }
+      const syncPreferences = (pref) => {
+        if (!pref) return
+        setPrefDraft(pref.content ?? '')
+        setPrefBaseVersion(pref.version ?? null)
+        updatePrefDirty(false)
+        setPrefConflict(false)
+        prefLoadedRef.current = true
+        setPrefLoaded(true)
+      }
 
       useEffect(() => {
         if (!feedback?.success && !feedback?.autoHide) return
@@ -202,12 +234,41 @@ window.__ModuleLoader__.load({
         setFeedback(null)
         setConfirm(false)
         try {
-          const { token, ...status } = await request(action === 'copyHttp' ? 'token' : action, fields)
+          const { token, ...status } = await request(
+            action === 'copyHttp' ? 'token' : action === 'reloadPreferences' ? 'status' : action,
+            fields,
+          )
           if (action === 'random') {
             setDraft(String(status.port))
             return
           }
           setData(status)
+          if (status.preferences && !status.preferences.error && (action === 'savePreferences' || !prefDirtyRef.current)) {
+            syncPreferences(status.preferences)
+          }
+          if (action === 'savePreferences') {
+            if (status.preferences?.error) {
+              setFeedback({ area: 'preferences', error: true, text: chineseError(status.preferences.error), en: status.preferences.error })
+            } else {
+              setFeedback({
+                area: 'preferences', success: true,
+                text: status.preferences?.version ? '调用偏好已保存。' : '调用偏好已清空。',
+                en: status.preferences?.version ? 'Preferences saved.' : 'Preferences cleared.',
+              })
+            }
+          }
+          if (action === 'reloadPreferences') {
+            if (status.preferences?.error) {
+              setFeedback({ area: 'preferences', error: true, text: chineseError(status.preferences.error), en: status.preferences.error })
+            } else if (status.preferences) {
+              syncPreferences(status.preferences)
+              setFeedback({
+                area: 'preferences', autoHide: true,
+                text: '已重新加载最新调用偏好。',
+                en: 'Reloaded latest preferences.',
+              })
+            }
+          }
           if (action === 'start') {
             setDraft(null)
             if (status.url && data.port !== status.port)
@@ -252,7 +313,12 @@ window.__ModuleLoader__.load({
               en: `Port ${fields.port} is in use. ` + (data.url ? `The service is still on port ${data.port}. ` : '') +
                 'Enter a different port or click “Random port”.',
             })
-          } else setFeedback({ area, error: true, text: chineseError(error.message), en: error.message })
+          } else {
+            if (action === 'savePreferences' && error.message === 'Preferences changed. Reload preferences and try again.') {
+              setPrefConflict(true)
+            }
+            setFeedback({ area, error: true, text: chineseError(error.message), en: error.message })
+          }
           // 保存失败时服务可能已停止，重新核实监听状态。
           if (action !== 'status') {
             try {
@@ -300,6 +366,22 @@ window.__ModuleLoader__.load({
 
       const { url, port, enabled, error, links, connection, nodePath } = data
       const { titlePrefixEnabled = true, titlePrefixParts = ['whaleport'] } = data
+      const { preferencesWritable = false, preferencesPath = '', preferences: prefState = null } = data
+      const prefNormalized = prefDraft.replace(/\r\n?/g, '\n')
+      const prefBytes = new TextEncoder().encode(prefNormalized).length
+      const prefChars = Array.from(prefNormalized).length
+      const prefMaxBytes = 16384
+      const prefWarnBytes = 4096
+      const prefPercent = Math.min(999, Math.ceil((prefBytes / prefMaxBytes) * 100))
+      const prefTooLarge = prefBytes > prefMaxBytes
+      const prefLong = !prefTooLarge && prefBytes > prefWarnBytes
+      const prefError = prefState?.error
+      const prefCanSave = !prefTooLarge && (prefDirty || (prefConflict && prefLoaded)) && !(prefError && !prefDirty)
+      const prefCanClear = Boolean(prefState?.version || prefDraft.trim()) && !prefError
+      const prefPlaceholder = tr(
+        '示例：\n- 说“让大肥鱼去干”时，默认使用 zai-coding-cn/glm-5.4（effort: max）。\n- 独立评审时新开会话，不复用实施会话。\n- 仅要求交给 DSH 时确认送达即可，明确要求跟进时再持续等待。',
+        'Example:\n- Default to zai-coding-cn/glm-5.4 (effort: max) when asked to delegate to DSH.\n- Start a fresh session for independent reviews.\n- Confirm delivery without waiting unless follow-up is requested.',
+      )
       const prefixOptions = [
         ['whaleport', 'WPort', '[WPort]'],
         ['client', tr('客户端', 'Client'), '[Codex]'],
@@ -524,7 +606,9 @@ window.__ModuleLoader__.load({
               code('status'), tr('查询状态', 'Check status') + ' · sessionId',
               code('progress'), tr('查看最新进展', 'Read recent steps') + ' · sessionId, [limit], [agentId], [sinceCursor]',
               code('wait'), tr('等待完成', 'Wait for completion') + tr(' · sessionId, [timeoutMs]，单次最长 30 分钟', ' · sessionId, [timeoutMs], up to 30 minutes per request'),
-              code('result'), tr('读取结果', 'Read the result') + ' · sessionId'),
+              code('result'), tr('读取结果', 'Read the result') + ' · sessionId',
+              code('preferences'), tr('读取调用偏好 · {}', 'Read dispatch preferences · {}'),
+              code('setPreferences'), tr('更新或清空调用偏好', 'Update or clear dispatch preferences') + ' · content, expectedVersion'),
             note(tr('完整示例、状态码与错误处理见插件 README 中的 HTTP API 手册。',
               'See the HTTP API guide in the plugin README for full examples, status codes, and troubleshooting.'))),
           installRow(httpSkill, tr('教 AI 助手直接通过本机 HTTP 接口找大肥鱼干活。',
@@ -636,6 +720,66 @@ window.__ModuleLoader__.load({
             `前缀顺序固定为「WPort → 客户端 → 接入方式」。当前示例：${preview} 任务。勾选「客户端」时，新建会话或修改标题须提供客户端短名。`,
             `Order: WPort → Client → Method. Preview: ${preview} Task. When Client is selected, new sessions and explicit title updates require a short client name.`)),
           feedback?.area === 'titlePrefix' && message,
+        ),
+        h('section', { 'data-section': 'preferences' },
+          row(
+            h('strong', null, tr('调用偏好', 'Dispatch preferences')),
+            button(
+              tr('允许通过当前实例修改', 'Allow external edits via this instance'),
+              () => run('preferencesWritable', { preferencesWritable: !preferencesWritable }, 'preferences'),
+              tokenBroken,
+              { role: 'switch', 'aria-checked': preferencesWritable, className: 'wp-switch' },
+            ),
+          ),
+          note(tr(
+            '调用偏好由本机所有 WhalePort 实例共享。关闭后，仅禁止通过当前实例的 CLI、MCP 和 HTTP API 修改，其他实例的设置不受影响。',
+            'Dispatch preferences are shared across all WhalePort instances on this computer. Turning this off only blocks CLI, MCP, and HTTP API edits through this instance; other instances are unaffected.',
+          )),
+          prefError && warning(tr(chineseError(prefError), prefError)),
+          h('textarea', {
+            className: 'wp-pref-text',
+            value: prefDraft,
+            placeholder: prefPlaceholder,
+            disabled: busy,
+            'aria-label': tr('调用偏好正文', 'Dispatch preferences content'),
+            onChange: (e) => {
+              setPrefDraft(e.target.value)
+              updatePrefDirty(true)
+              if (feedback?.area === 'preferences') setFeedback(null)
+            },
+          }),
+          row(
+            h('span', { className: prefTooLarge ? 'wp-error' : 'wp-note', 'data-pref-bytes': prefBytes },
+              tr(`${prefChars} 字`, `${prefChars} ${prefChars === 1 ? 'char' : 'chars'}`) +
+              (prefDirty ? tr(' · 未保存', ' · Unsaved') : '')),
+            h('div', { className: 'wp-actions' },
+              (prefConflict || prefDirty) && button(
+                tr('重新加载最新偏好', 'Reload latest'),
+                () => run('reloadPreferences', undefined, 'preferences'),
+              ),
+              button(
+                tr('清空', 'Clear'),
+                () => run('savePreferences', { content: '', expectedVersion: prefBaseVersion }, 'preferences'),
+                !prefCanClear,
+              ),
+              button(
+                tr('保存', 'Save'),
+                () => run('savePreferences', { content: prefDraft, expectedVersion: prefBaseVersion }, 'preferences'),
+                !prefCanSave,
+                { className: 'wp-primary' },
+              ),
+            ),
+          ),
+          prefLong && h('div', { className: 'wp-warn' }, tr(
+            `内容偏长（已用 ${prefPercent}%），会增加每次调度的上下文开销。`,
+            `Preferences are getting long (${prefPercent}% used) and add context overhead to each dispatch.`,
+          )),
+          prefTooLarge && warning(tr(
+            '已超出上限（约 5,400 汉字），请精简后再保存。',
+            'Exceeds the limit (about 5,400 CJK chars / 16 KiB). Shorten before saving.',
+          )),
+          preferencesPath && note(tr('偏好文件 ', 'Preferences file '), displayPath(preferencesPath)),
+          feedback?.area === 'preferences' && message,
         ),
         h('section', null,
           row(

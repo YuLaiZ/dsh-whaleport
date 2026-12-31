@@ -114,6 +114,13 @@ async function mount(t, options = {}, locale = 'zh-CN') {
     if (action === 'stop') Object.assign(state, { enabled: false, url: null })
     if (action === 'uninstall') state.links.find((l) => l.id === id).state = 'missing'
     if (action === 'install') state.links.find((l) => l.id === id).state = 'linked'
+    if (typeof state.onAction === 'function') {
+      try {
+        if (state.onAction(action, body, state)) return Response.json(state)
+      } catch (e) {
+        return Response.json({ error: e.message }, { status: 400 })
+      }
+    }
     return Response.json(action === 'token' ? { ...state, token: secret } : state)
   })
   const root = createRoot(document.querySelector('main'))
@@ -689,7 +696,7 @@ test('接入方式切换保留端口草稿和 MCP 传输方式，HTTP API 独立
   assert.match(panel.textContent, /17431\/v1.*Bearer.*调用示例.*curl -X POST.*接口列表.*dispatch.*HTTP API Skill/s)
   assert.deepEqual([...panel.querySelectorAll('.wp-api-doc code')].map((c) => c.textContent), [
     'workspaces', 'models', 'permissions', 'sessions', 'dispatch', 'resume', 'configure', 'stop',
-    'respond', 'status', 'progress', 'wait', 'result',
+    'respond', 'status', 'progress', 'wait', 'result', 'preferences', 'setPreferences',
   ])
   assert.match(panel.querySelector('.wp-api-doc').textContent, /\[autoHandoff\].*\[autoHandoff\].*单次最长 30 分钟/s)
   assert.match(panel.textContent, /configure 至少传一项/)
@@ -962,6 +969,14 @@ test('设置页错误文案中译覆盖 backend 设置接口抛出的全部已�
     'Expected application/json.',
     'The request exceeds 1 MiB.',
     'Invalid JSON.',
+    'Invalid preferences settings.',
+    'Cannot read preferences file.',
+    'Preferences file is not valid UTF-8.',
+    'Preferences exceed the 16 KiB limit.',
+    'Preferences are busy. Try again shortly.',
+    'Preferences changed. Reload preferences and try again.',
+    'Invalid argument: content',
+    'Invalid argument: expectedVersion',
     'The target already exists or cannot be checked. Inspect /tmp/example',
     'Failed to update user PATH: access denied',
   ]
@@ -990,4 +1005,119 @@ test('设置页错误文案中译覆盖 backend 设置接口抛出的全部已�
   ]) {
     assert.ok(local.includes(msg), `missing expected local.js message fragment: ${msg}`)
   }
+})
+
+test('调用偏好卡片支持字节计数、4 KiB 提醒、16 KiB 阻止、开关作用范围、冲突保留草稿与其他操作不覆盖草稿', async t => {
+  scope = '[data-section="preferences"]'
+  let conflictNext = false
+  const { requests } = await mount(t, {
+    preferencesWritable: false,
+    preferencesPath: '/User Name/.dsh/whaleport/preferences.md',
+    preferences: { content: '初始偏好', version: '0123456789abcdef', error: null },
+    onAction(action, body, state) {
+      if (action === 'preferencesWritable') {
+        state.preferencesWritable = body.preferencesWritable
+        return true
+      }
+      if (action === 'savePreferences') {
+        if (conflictNext) {
+          conflictNext = false
+          state.preferences = { content: '外部最新版', version: 'fedcba9876543210', error: null }
+          throw Error('Preferences changed. Reload preferences and try again.')
+        }
+        state.preferences = {
+          content: body.content,
+          version: body.content.trim() ? 'aaaaaaaaaaaaaaaa' : null,
+          error: null,
+        }
+        return true
+      }
+      return false
+    },
+  })
+  const textarea = () => document.querySelector('[data-section="preferences"] textarea')
+  const setText = (value) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(textarea(), value)
+      textarea().dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+  assert.equal(textarea().value, '初始偏好')
+  assert.match(document.querySelector(scope).textContent, /仅禁止通过当前实例的 CLI、MCP 和 HTTP API 修改/)
+
+  // 编辑草稿后，切换开关与刷新状态不得覆盖草稿与基准版本
+  await setText('我的未保存草稿')
+  assert.match(document.querySelector(scope).textContent, /7 字 · 未保存/)
+  await click('允许通过当前实例修改')
+  assert.equal(textarea().value, '我的未保存草稿')
+  scope = 'main'
+  await click('刷新')
+  scope = '[data-section="preferences"]'
+  assert.equal(textarea().value, '我的未保存草稿')
+
+  // > 4 KiB 温和提醒（显示占比），> 16 KiB 阻止保存
+  await setText('x'.repeat(4097))
+  assert.match(document.querySelector(scope).textContent, /内容偏长（已用 26%）/)
+  assert.equal(button('保存').disabled, false)
+  await setText('x'.repeat(16385))
+  assert.match(document.querySelector(scope).textContent, /已超出上限（约 5,400 汉字）/)
+  assert.equal(button('保存').disabled, true)
+
+  // 保存冲突时保留草稿，主动点击重载才覆盖
+  await setText('冲突草稿')
+  conflictNext = true
+  await click('保存')
+  assert.equal(requests.findLast(r => r.action === 'savePreferences').expectedVersion, '0123456789abcdef')
+  assert.equal(textarea().value, '冲突草稿')
+  assert.match(document.querySelector(scope).textContent, /草稿已保留/)
+
+  // 重载失败（后端返回 preferences.error）时保留草稿并显示错误，不提示重载成功
+  let failReload = true
+  await act(async () => {
+    const orig = globalThis.fetch
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(init.body)
+      if (failReload && body.action === 'status') {
+        failReload = false
+        const res = await orig(url, init)
+        const json = await res.json()
+        return Response.json({
+          ...json,
+          preferences: { content: '', version: null, error: 'Cannot read preferences file.' },
+        })
+      }
+      return orig(url, init)
+    }
+    try {
+      button('重新加载最新偏好').click()
+      await new Promise(r => setTimeout(r, 0))
+    } finally {
+      globalThis.fetch = orig
+    }
+  })
+  assert.equal(textarea().value, '冲突草稿')
+  assert.match(document.querySelector(scope).textContent, /无法读取调用偏好文件/)
+  assert.doesNotMatch(document.querySelector(scope).textContent, /已重新加载最新调用偏好/)
+
+  await click('重新加载最新偏好')
+  assert.equal(textarea().value, '外部最新版')
+})
+
+test('首次加载偏好读取失败后，用户输入草稿再点普通刷新不覆盖草稿', async t => {
+  scope = '[data-section="preferences"]'
+  const { state } = await mount(t, {
+    preferencesWritable: false,
+    preferencesPath: '/User Name/.dsh/whaleport/preferences.md',
+    preferences: { content: '', version: null, error: 'Cannot read preferences file.' },
+  })
+  const textarea = () => document.querySelector('[data-section="preferences"] textarea')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(textarea(), 'draft')
+    textarea().dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  // 文件恢复可读后点普通刷新：必须尊重 dirty 状态保留草稿
+  state.preferences = { content: 'on disk', version: '0123456789abcdef', error: null }
+  scope = 'main'
+  await click('刷新')
+  scope = '[data-section="preferences"]'
+  assert.equal(textarea().value, 'draft')
 })

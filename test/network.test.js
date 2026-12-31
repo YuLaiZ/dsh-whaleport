@@ -444,7 +444,7 @@ test('冲突、启停、端口、轮换、普通 API、独立 CLI 和两种 MCP'
       await client.connect(transport)
       const { tools } = await client.listTools()
       assert.ok(tools.some(tool => tool.name === 'respond'))
-      assert.equal(tools.length, 13)
+      assert.equal(tools.length, 15)
       if (catalog) assert.deepEqual(tools, catalog)
       catalog = tools
       for (const [name, args, key, value] of [
@@ -542,9 +542,10 @@ test('加载时端口冲突则自动换端口，随机端口只返回草稿', as
   assert.equal(status.previousPort, previousPort)
   assert.notEqual(status.port, previousPort)
   assert.equal(status.url, 'http://127.0.0.1:' + status.port)
-  const { titlePrefixEnabled, titlePrefixParts, ...legacy } = read()
+  const { titlePrefixEnabled, titlePrefixParts, preferencesWritable, ...legacy } = read()
   assert.equal(titlePrefixEnabled, true)
   assert.deepEqual(titlePrefixParts, ['whaleport'])
+  assert.equal(preferencesWritable, false)
   assert.deepEqual(legacy, { port: status.port, enabled: true, active: true, token, profile: 'desktop', pid: process.pid })
   assert.deepEqual(await entry.update({ action: 'status' }), status)
 
@@ -897,7 +898,7 @@ test('CLI 与 stdio 分段等待，预算耗尽、需要输入和取消时停止
  assert.deepEqual(slices, [240000])
 })
 
-test('HTTP 与两种 MCP 提供 progress、sessions、stop、configure 共 13 个工具，wait 超过 30 分钟仍被拒绝', async t => {
+test('HTTP 与两种 MCP 提供 progress、sessions、stop、configure、preferences、setPreferences 共 15 个工具，wait 超过 30 分钟仍被拒绝', async t => {
   const h = titleHost(), api = operations(h.ctx, { poll: 5, grace: 10 })
   const entry = service(api)
   t.after(() => entry.dispose())
@@ -953,7 +954,7 @@ test('HTTP 与两种 MCP 提供 progress、sessions、stop、configure 共 13 �
       await client.connect(transport)
       const { tools } = await client.listTools()
       assert.deepEqual(tools.map(tool => tool.name), [
-        'models', 'workspaces', 'permissions', 'dispatch', 'resume', 'respond', 'status', 'wait', 'result', 'progress', 'sessions', 'stop', 'configure',
+        'models', 'workspaces', 'permissions', 'dispatch', 'resume', 'respond', 'status', 'wait', 'result', 'progress', 'sessions', 'stop', 'configure', 'preferences', 'setPreferences',
       ])
       const call = async (name, args) => {
         const res = await client.callTool({ name, arguments: args })
@@ -1179,9 +1180,9 @@ test('旧连接配置补齐缺省字段，非法值不回退', () => {
   mkdirSync(join(home, '.dsh/whaleport'), { recursive: true })
   const legacy = { enabled: false, port: 17431, token: 'a'.repeat(64) }
   writeFileSync(connection, JSON.stringify(legacy))
-  assert.deepEqual(readConnection(), { ...legacy, active: false, titlePrefixEnabled: true, titlePrefixParts: ['whaleport'] })
+  assert.deepEqual(readConnection(), { ...legacy, active: false, titlePrefixEnabled: true, titlePrefixParts: ['whaleport'], preferencesWritable: false })
   writeFileSync(connection, JSON.stringify({ ...legacy, titlePrefixMode: 'tool' }))
-  assert.deepEqual(readConnection(), { ...legacy, active: false, titlePrefixEnabled: true, titlePrefixParts: ['tool'] })
+  assert.deepEqual(readConnection(), { ...legacy, active: false, titlePrefixEnabled: true, titlePrefixParts: ['tool'], preferencesWritable: false })
   for (const patch of [{ titlePrefixEnabled: null }, { titlePrefixMode: 'bad' },
     ...[null, [], 'client', ['client', 'bad']].map(titlePrefixParts => ({ titlePrefixParts }))]) {
     writeFileSync(connection, JSON.stringify({ ...legacy, ...patch }))
@@ -1441,5 +1442,102 @@ test('HTTP 安全边界与早错路径稳定返回 JSON 错误', async (t) => {
     assert.equal(res.headers.connection, 'close')
     assert.ok(elapsed < 900, 'expected fast 400 after draining, got ' + elapsed + 'ms')
     assert.deepEqual(res.json, { error: 'The request exceeds 1 MiB.' })
+  }
+})
+
+test('preferences 经 CLI、HTTP、MCP 与设置页共享一致，开关关闭时拒绝四种外部路径并保留设置页写入', async t => {
+  const prefFile = join(home, '.dsh', 'whaleport', 'preferences.md')
+  const h = titleHost()
+  const desktop = service(operations(h.ctx), console, { profile: 'desktop', preferencesFile: prefFile })
+  const web = service(operations(h.ctx), console, { profile: 'web', preferencesFile: prefFile })
+  t.after(() => {
+    desktop.dispose()
+    web.dispose()
+    rmSync(join(home, '.dsh'), { recursive: true, force: true })
+  })
+  await desktop.ready
+  await web.ready
+  const readProfile = (p) => JSON.parse(readFileSync(join(home, '.dsh', 'whaleport', p === 'desktop' ? 'connection.json' : `connection.${p}.json`), 'utf8'))
+  const dConf = readProfile('desktop')
+  const wConf = readProfile('web')
+  const post = (port, token, name, body, source = 'http') =>
+    fetch('http://127.0.0.1:' + port + '/v1/' + name, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, 'X-WhalePort-Source': source },
+      body: JSON.stringify(body),
+    })
+
+  // 默认关闭外部写入：HTTP / MCP HTTP / MCP stdio / CLI 均被拒绝且错误信息带 profile
+  const dRead0 = await (await post(dConf.port, dConf.token, 'preferences', {})).json()
+  assert.deepEqual(dRead0, { content: '', version: null, editable: false, profile: 'desktop' })
+  const deniedHttp = await post(dConf.port, dConf.token, 'setPreferences', { content: 'hi', expectedVersion: null })
+  assert.equal(deniedHttp.status, 400)
+  assert.match((await deniedHttp.json()).error, /disabled in WhalePort settings \(desktop\)/)
+  const deniedCliErr = await cli(['--profile', 'desktop', 'preferences', '--set', '--content', 'hi'], '', 1)
+  assert.match(deniedCliErr, /desktop/)
+
+  // CLI 防误清空保护
+  const blankSetErr = await cli(['--profile', 'desktop', 'preferences', '--set'], '   \n  ', 1)
+  assert.match(blankSetErr, /--clear/)
+  const clearNoVerErr = await cli(['--profile', 'desktop', 'preferences', '--clear'], '', 1)
+  assert.match(clearNoVerErr, /--expected-version/)
+  await cli(['--profile', 'desktop', 'preferences', '--expected-version', '0123456789abcdef'], '', 1)
+
+  // 设置页始终可写（不受外部写入开关影响）
+  const viaSettings = await desktop.update({ action: 'savePreferences', content: 'from settings', expectedVersion: null })
+  assert.equal(viaSettings.preferences.content, 'from settings')
+  const v1 = viaSettings.preferences.version
+
+  // 仅开启 desktop 外部写入：web 仍保持关闭
+  await desktop.update({ action: 'preferencesWritable', preferencesWritable: true })
+  assert.equal((await (await post(wConf.port, wConf.token, 'preferences', {})).json()).editable, false)
+  const deniedWeb = await post(wConf.port, wConf.token, 'setPreferences', { content: 'bad', expectedVersion: v1 })
+  assert.equal(deniedWeb.status, 400)
+  assert.match((await deniedWeb.json()).error, /disabled in WhalePort settings \(web\)/)
+
+  // 开启 web 外部写入后，验证 CLI 写入 → HTTP 读取 → MCP 修改一致，以及双实例并发写只有一个成功
+  await web.update({ action: 'preferencesWritable', preferencesWritable: true })
+  const cliWrite = await cli(['--profile', 'desktop', 'preferences', '--set', '--expected-version', v1], 'from cli\r\nline 2')
+  const v2 = cliWrite.version
+  assert.equal((await (await post(wConf.port, wConf.token, 'preferences', {})).json()).content, 'from cli\nline 2')
+
+  const mcpClient = new Client({ name: 'test', version: '1' })
+  await mcpClient.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${dConf.port}/mcp`), {
+    requestInit: { headers: { Authorization: 'Bearer ' + dConf.token } },
+  }))
+  try {
+    const mcpRes = await mcpClient.callTool({ name: 'setPreferences', arguments: { content: 'from mcp', expectedVersion: v2 } })
+    assert.ok(!mcpRes.isError, mcpRes.content[0].text)
+    const v3 = JSON.parse(mcpRes.content[0].text).version
+    // Desktop 与 Web 同版本并发写入，只有一个成功
+    const [r1, r2] = await Promise.all([
+      post(dConf.port, dConf.token, 'setPreferences', { content: 'race-d', expectedVersion: v3 }),
+      post(wConf.port, wConf.token, 'setPreferences', { content: 'race-w', expectedVersion: v3 }),
+    ])
+    assert.deepEqual([r1.status, r2.status].sort(), [200, 400])
+  } finally {
+    await mcpClient.close()
+  }
+
+  // 再关闭 desktop 外部写入，验证 MCP HTTP 与 MCP stdio 均被拒
+  await desktop.update({ action: 'preferencesWritable', preferencesWritable: false })
+  const latest = await (await post(dConf.port, dConf.token, 'preferences', {})).json()
+  for (const transport of [
+    new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${dConf.port}/mcp`), {
+      requestInit: { headers: { Authorization: 'Bearer ' + dConf.token } },
+    }),
+    new StdioClientTransport({
+      command: process.execPath, args: [executable, 'mcp', '--profile', 'desktop'], env: { [homeVariable]: home },
+    }),
+  ]) {
+    const client = new Client({ name: 'test', version: '1' })
+    await client.connect(transport)
+    try {
+      const denied = await client.callTool({ name: 'setPreferences', arguments: { content: 'no', expectedVersion: latest.version } })
+      assert.equal(denied.isError, true)
+      assert.match(denied.content[0].text, /disabled in WhalePort settings \(desktop\)/)
+    } finally {
+      await client.close()
+    }
   }
 })

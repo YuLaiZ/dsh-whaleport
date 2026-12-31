@@ -23,7 +23,7 @@
 ## 核心特色
 
 - **一条鱼，打好几份工。** 一个助手可以同时派好几单，多个助手也能一起派。每单独占一个 DSH 顶层会话，各跑各的，进度、审批和结果分开处理。大肥鱼还得等子代理和后台 Workflow 全部收工才交卷，甚至能通过 CLI 给自己再派个帮手。
-- **三条接入通道，13 个核心操作。** 命令行（CLI）、MCP（stdio 和 Streamable HTTP）和本地 HTTP API 可以同时用。查工作区（含附加目录 `workspaceAdditionalDirectories` 与未归档会话数 `sessionCount`）、模型、权限和会话，派活（按调用方当前工作区精确派发，多个工作区共享主目录或未精确命中主目录时拒绝派发并按优先级返回候选工作区，改用 `workspaceId` 重试）、续聊、运行态改配置（含热改模型与推理强度）、停止、答复审批和提问，用 `status` 看聚合状态、用 `progress` 看最新步骤、等任务、取结果，三条通道都支持。长任务可以分段等：HTTP 和 MCP 单次最长 30 分钟，CLI 逻辑等待最长 24 小时，`--until-done` 可以一直等到收工。
+- **三条接入通道，15 个核心操作。** 命令行（CLI）、MCP（stdio 和 Streamable HTTP）和本地 HTTP API 可以同时用。查工作区（含附加目录 `workspaceAdditionalDirectories` 与未归档会话数 `sessionCount`）、模型、权限（含调用偏好版本提醒 `preferencesVersion` / 异常 `preferencesError`）和会话，派活（按调用方当前工作区精确派发，多个工作区共享主目录或未精确命中主目录时拒绝派发并按优先级返回候选工作区，改用 `workspaceId` 重试）、续聊、运行态改配置（含热改模型与推理强度）、停止、答复审批和提问，用 `status` 看聚合状态、用 `progress` 看最新步骤、等任务、取结果，以及读写共享调用偏好（`preferences` / `setPreferences`，纯 Markdown，上限 16 KiB，按实例独立开关且默认关闭外部写入；偏好为自然语言，由调用方 Agent 按 Skill 理解执行，服务端不强制执行且不自动拼接进下游提示词），三条通道都支持。长任务可以分段等：HTTP 和 MCP 单次最长 30 分钟，CLI 逻辑等待最长 24 小时，`--until-done` 可以一直等到收工。
 - **给它派活，也给它立规矩。** 每个会话可单独指定 `read-only`、`workspace-write` 等权限预设，不影响手动新建会话的默认权限。审批和提问默认由 WhalePort 接管，审批前能预览工具参数。你可以随时把处理权单向交回当前实例的 DSH 界面，无人领取的审批 60 秒后也会自动转交（可按会话关闭），宿主的报错原文和字段会原样透传。即使停掉 WhalePort，任务也会继续，待处理的审批会自动交回界面。
 - **谁派的活，一眼就知道。** 标题前缀可以多选，顺序固定为 `WPort → 客户端 → 接入方式`，例如 `[WPort][Codex][CLI] 检查日志`。没填标题时，等自动摘要生成后再补前缀。勾选「客户端」后，WhalePort 会在新建会话前检查 `client` 短名，漏填时不会留下空会话。
 - **授人以鱼，不如教 AI 使唤鱼。** 设置页可分别安装托管 CLI 和三套 Skill（`whaleport-cli`、`whaleport-mcp`、`whaleport-http`），也可以点「复制给 AI」让助手代装。CLI 直接用 DSH 的 Node.js，无需另装。三套 Skill 默认按最低够用预设（如只读）派活，内置以“调用方当前会话权限”为上限的三级审批规则。
@@ -153,6 +153,22 @@ whaleport resume SESSION --permission read-only --prompt '复评最新改动' --
 - **审批与提问**：`dispatch` 默认走 `interactionMode: whaleport`（也可指定 `desktop`）。遇到 `input-required` 先看 `pendingDetails` 核对操作与授权，再用 `respond` 远程拍板，或一键单向转交当前实例的 DSH 界面；非阻塞的 `continued` 后台提问不会挡住读取已完成结果，也不影响续用空闲会话。`whaleport` 模式下无人领取的审批 60 秒后自动转交界面（`--no-auto-handoff` / `autoHandoff: false` 可关闭），只有 `wait` 领取才会停计时，`status` / `result` / `sessions` / `progress` 保持只读。
 - **运行态控制与错误透传**：运行中用 `configure` 改权限、交互归属和自动转交，也可按用户明确决定热改 `model` / `effort`（回执 `selection` 表示会话已记录的选择，下一 step 生效，不打断当前请求或同 step 重试，不改全局默认），用 `progress` 只读查看最新步骤、`cursor` 与活跃子代理 `activeSubagents`（运行中的 `external` 外部代理无本地日志，不会列出），用 `stop` 叫停当前回合与活跃子代理（传 `agentId` / `--agent` 可仅中断单个跑偏子代理，再用 `resume` 的 `mode: steer` / `--steer` 在运行中的主会话插队纠偏），用 `sessions` 轻量列出顶层会话（支持按 `cwd` 或 `workspaceId` 筛选）。DSH 的报错原文和 `code`、HTTP `status`、`providerRetryAfterMs` 等字段原样透传（终态在 `error`，运行期重试和子代理失败在 `runtimeErrors`），由调用方结合原文判断原因。
 - **MCP & HTTP API**：在「MCP」页签选 stdio 点「复制给 AI」或「复制配置」，或切到 Streamable HTTP 一键复制带地址与令牌的现成配置；HTTP API 直接向 `/v1/<操作名>` 发带 Bearer Token 的 JSON `POST` 即可。
+
+## 调用偏好（可选）
+
+如果你不想每次派活都重复交代“默认用哪个模型、要不要等结果、独立评审开不开新会话”，可以在 **插件 → 大肥鱼码头 → 设置 → 调用偏好** 里写一份自己的纯 Markdown 备忘录（也可直接编辑本机 `~/.dsh/whaleport/preferences.md`，Desktop 与 Web 共享，上限 16 KiB / 约 5,400 汉字，插件升级不会覆盖）。
+
+写法很自由，就像给同事留便签：
+
+```markdown
+- 说“让大肥鱼去干”时，默认使用 zai-coding-cn/glm-5.4（effort: max）。
+- 独立评审时新开会话，不复用原实施会话。
+- 仅要求交给 DSH 时确认送达即可；明确要求跟进时再持续等待。
+```
+
+- **如何生效**：安装配套 Skill 后，调用方 Agent 会在需要派发或调度前先查 `permissions` 里的 `preferencesVersion`，仅在有配置且版本变化时读取一次并按规则应用（不会把偏好自动拼进下游任务提示词）。
+- **边界与优先级**：偏好的自然语言仅用于调度习惯，不构成额外授权，也不能突破调用方自身权限上限、工作区确认、审批红线或当轮用户的明确指令；服务端不强制执行这些自然语言规则，实际效果取决于调用方 Agent 对 Skill 的遵守与理解。
+- **让 AI 助手帮你改**：默认关闭外部写入；在需要信任的实例设置页打开 **允许通过当前实例修改** 后，直接对助手说“帮我记住以后……”即可通过 `preferences` / `setPreferences` 合并写入（未开启时，助手会提示去对应实例开启并给出草稿方便你直接粘贴）。
 
 ## 任务与会话恢复生命周期
 

@@ -23,6 +23,8 @@ Shared rules: JSON object with `additionalProperties: false`; strings must conta
 | `result` | `sessionId` | None (read-only; includes `reply` when completed) |
 | `wait` | `sessionId` | `timeoutMs` (int `1`–`1800000`, default `30000`) |
 | `respond` | `sessionId` + 1 locator (`interactionId` \| `callId`) + 1 action | `decision` (`"allow-once"`\|`"reject"`\|`"cancel"`), `approve` (bool; `feedback` only if `approve: false`), `selected` (unique non-empty string[] ≥1) and/or `custom`, `answers` (`{id, selected?, custom?}[]`, unique `id`), `cancel` (`true`), `handoffToDesktop` (`true`). `callId` forbids `decision`/`cancel`/`handoffToDesktop`. |
+| `preferences` | None | None (`{}`) — returns `{ content, version, editable, profile }` (read-only) |
+| `setPreferences` | `content`, `expectedVersion` | `content` (string, allow empty `""` to clear, max 16 KiB UTF-8); `expectedVersion` (16-char lowercase hex string or `null`) |
 
 ### workspaces
 
@@ -44,7 +46,23 @@ Omit `provider` to query all providers.
 {"sessionId":"session-123"}
 ```
 
-Use `{}` for the catalog (`available`, `defaultPreset`, `options`). A session ID also requests `current`. Stop if the required preset is unavailable; if it exceeds the caller session's own permission, list the restricted actions and ask the user first. An option carrying `requiresConfirmation: true` marks a preset that needs the user's explicit risk confirmation before you select it.
+Use `{}` for the catalog (`available`, `defaultPreset`, `options`, plus `preferencesVersion` or optional `preferencesError`). A session ID also requests `current`. Stop if the required preset is unavailable; if it exceeds the caller session's own permission, list the restricted actions and ask the user first. An option carrying `requiresConfirmation: true` marks a preset that needs the user's explicit risk confirmation before you select it.
+
+### preferences
+
+```json
+{}
+```
+
+Returns `{ content, version, editable, profile }`. `version` is a 16-char lowercase hex digest or `null` when missing/empty/whitespace.
+
+### setPreferences
+
+```json
+{"content":"Default to zai-coding-cn/glm-5.4 for delegated tasks.","expectedVersion":null}
+```
+
+Pass `content: ""` with the current `expectedVersion` to clear. External edits default to disabled (`editable: false`) per instance; check `editable` from `preferences` before calling.
 
 ### sessions
 

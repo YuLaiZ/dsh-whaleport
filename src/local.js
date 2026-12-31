@@ -1,9 +1,29 @@
 import { spawnSync } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join, dirname, resolve, isAbsolute, sep, win32, posix } from 'node:path'
-import { readFileSync, readdirSync, mkdirSync, lstatSync, chmodSync, writeFileSync, symlinkSync, realpathSync, statSync, unlinkSync } from 'node:fs'
+import { openSync, closeSync, fstatSync, readFileSync, readSync, readdirSync, mkdirSync, lstatSync, chmodSync, writeFileSync, renameSync, symlinkSync, realpathSync, statSync, unlinkSync } from 'node:fs'
 export const home = homedir()
 const directory = join(home, '.dsh', 'whaleport')
+const pauseBuf = new Int32Array(new SharedArrayBuffer(4))
+const defaultPause = (ms) => { Atomics.wait(pauseBuf, 0, 0, ms) }
+// dispose() 需同步落盘且保存低频；Windows 偶发文件锁时最多同步重试 4 次（累计 ≤ 150ms）。
+export function replaceFile(source, target, { platform = process.platform, rename = renameSync, wait = defaultPause } = {}) {
+  const delays = [15, 30, 45, 60]
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rename(source, target)
+      return
+    } catch (e) {
+      if (platform === 'win32' && (e.code === 'EPERM' || e.code === 'EACCES') && attempt < delays.length) {
+        wait(delays[attempt])
+        continue
+      }
+      try { unlinkSync(source) } catch {}
+      throw e
+    }
+  }
+}
 export function normalizeProfile(name) {
   const profile = typeof name === 'string' ? name.replace(/[^a-zA-Z0-9._-]/g, '') : ''
   return !profile || profile === '.' || profile === '..' ? 'desktop' : profile
@@ -16,6 +36,209 @@ export const connection = connectionPath()
 export const validPort = (p) => Number.isInteger(p) && p >= 1 && p <= 65535
 export const titleOrder = ['whaleport', 'client', 'tool']
 export const titleDefaults = { titlePrefixEnabled: true, titlePrefixParts: ['whaleport'] }
+export const preferencesDefaults = { preferencesWritable: false }
+export function preferencesSettings(input = {}) {
+  const { preferencesWritable } = { ...preferencesDefaults, ...input }
+  if (typeof preferencesWritable !== 'boolean') throw Error('Invalid preferences settings.')
+  return { preferencesWritable }
+}
+export const PREFERENCES_MAX_BYTES = 16384
+export const PREFERENCES_WARN_BYTES = 4096
+const RAW_READ_LIMIT = PREFERENCES_MAX_BYTES * 2 + 4
+export const preferencesPath = join(directory, 'preferences.md')
+const VERSION_PATTERN = /^[0-9a-f]{16}$/
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
+export function normalizePreferences(raw) {
+  return String(raw).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+}
+export function preferencesVersionOf(normalized) {
+  if (normalized.trim() === '') return null
+  return createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 16)
+}
+function preferenceError(code, message) {
+  return Object.assign(Error(message), { code })
+}
+export function readPreferences(file = preferencesPath) {
+  let fd
+  let buf
+  try {
+    const stat = statSync(file)
+    if (!stat.isFile()) throw preferenceError('PREFERENCES_UNREADABLE', 'Cannot read preferences file.')
+    if (stat.size > RAW_READ_LIMIT) throw preferenceError('PREFERENCES_TOO_LARGE', 'Preferences exceed the 16 KiB limit.')
+    fd = openSync(file, 'r')
+    const fstat = fstatSync(fd)
+    if (!fstat.isFile()) throw preferenceError('PREFERENCES_UNREADABLE', 'Cannot read preferences file.')
+    if (fstat.size > RAW_READ_LIMIT) throw preferenceError('PREFERENCES_TOO_LARGE', 'Preferences exceed the 16 KiB limit.')
+    const cap = RAW_READ_LIMIT + 1
+    const raw = Buffer.allocUnsafe(cap)
+    let total = 0
+    while (total < cap) {
+      const n = readSync(fd, raw, total, cap - total, null)
+      if (n === 0) break
+      total += n
+    }
+    if (total > RAW_READ_LIMIT) throw preferenceError('PREFERENCES_TOO_LARGE', 'Preferences exceed the 16 KiB limit.')
+    buf = raw.subarray(0, total)
+  } catch (e) {
+    if (e.code === 'ENOENT') return { content: '', version: null }
+    if (e.code === 'PREFERENCES_TOO_LARGE' || e.code === 'PREFERENCES_UNREADABLE') throw e
+    throw preferenceError('PREFERENCES_UNREADABLE', 'Cannot read preferences file.')
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd) } catch {}
+    }
+  }
+  let text
+  try {
+    text = utf8Decoder.decode(buf)
+  } catch {
+    throw preferenceError('PREFERENCES_UNREADABLE', 'Preferences file is not valid UTF-8.')
+  }
+  const normalized = normalizePreferences(text)
+  if (Buffer.byteLength(normalized, 'utf8') > PREFERENCES_MAX_BYTES)
+    throw preferenceError('PREFERENCES_TOO_LARGE', 'Preferences exceed the 16 KiB limit.')
+  if (normalized.trim() === '') return { content: '', version: null }
+  return { content: normalized, version: preferencesVersionOf(normalized) }
+}
+export function inspectPreferences(file = preferencesPath) {
+  try {
+    return { preferencesVersion: readPreferences(file).version }
+  } catch (e) {
+    return { preferencesError: e.code ?? 'PREFERENCES_UNREADABLE' }
+  }
+}
+function checkLockStale(path, staleMs) {
+  try {
+    const meta = JSON.parse(readFileSync(path, 'utf8'))
+    if (Number.isInteger(meta?.pid) && meta.pid > 0) return !isProcessAlive(meta.pid)
+    return Date.now() - statSync(path).mtimeMs > staleMs
+  } catch (err) {
+    if (err.code === 'ENOENT') return 'vanished'
+    try {
+      return Date.now() - statSync(path).mtimeMs > staleMs
+    } catch (statErr) {
+      if (statErr.code === 'ENOENT') return 'vanished'
+      return false
+    }
+  }
+}
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+export async function withPreferencesLock(fn, { lockFile = preferencesPath + '.lock', timeoutMs = 5000, staleMs = 30000, retryMs = 20 } = {}) {
+  mkdirSync(dirname(lockFile), { recursive: true, mode: 0o700 })
+  const recoverFile = lockFile + '.recover'
+  const nonce = randomBytes(8).toString('hex')
+  const deadline = Date.now() + timeoutMs
+  let acquired = false
+  let retriedFast = false
+  const tryCreateLock = () => {
+    let fd
+    try {
+      fd = openSync(lockFile, 'wx', 0o600)
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, nonce, createdAt: Date.now() }), 'utf8')
+      return true
+    } catch (e) {
+      if (e.code === 'EEXIST') return false
+      throw e
+    } finally {
+      if (fd !== undefined) {
+        try { closeSync(fd) } catch {}
+      }
+    }
+  }
+  while (!acquired) {
+    if (tryCreateLock()) {
+      acquired = true
+      break
+    }
+    const state = checkLockStale(lockFile, staleMs)
+    let vanished = state === 'vanished'
+    let cleaned = false
+    if (state === true) {
+      let rfd
+      let hasRecover = false
+      try {
+        rfd = openSync(recoverFile, 'wx', 0o600)
+        writeFileSync(rfd, JSON.stringify({ pid: process.pid, nonce, createdAt: Date.now() }), 'utf8')
+        hasRecover = true
+      } catch (rErr) {
+        if (rErr.code === 'EEXIST' && checkLockStale(recoverFile, staleMs) === true) {
+          try { unlinkSync(recoverFile) } catch {}
+        }
+      } finally {
+        if (rfd !== undefined) {
+          try { closeSync(rfd) } catch {}
+        }
+      }
+      if (hasRecover) {
+        try {
+          const recheck = checkLockStale(lockFile, staleMs)
+          if (recheck === 'vanished') {
+            vanished = true
+          } else if (recheck === true) {
+            const staleTmp = lockFile + '.stale.' + nonce
+            try {
+              renameSync(lockFile, staleTmp)
+              cleaned = true
+              try { unlinkSync(staleTmp) } catch {}
+              if (tryCreateLock()) acquired = true
+            } catch (renErr) {
+              if (renErr.code === 'ENOENT') vanished = true
+            }
+          }
+        } finally {
+          try {
+            const meta = JSON.parse(readFileSync(recoverFile, 'utf8'))
+            if (meta?.nonce === nonce) unlinkSync(recoverFile)
+          } catch {}
+        }
+      }
+    }
+    if (acquired) break
+    if (Date.now() >= deadline) throw Error('Preferences are busy. Try again shortly.')
+    if ((cleaned || vanished) && !retriedFast) {
+      retriedFast = true
+      continue
+    }
+    retriedFast = false
+    await delay(retryMs)
+  }
+  try {
+    return await fn()
+  } finally {
+    try {
+      const meta = JSON.parse(readFileSync(lockFile, 'utf8'))
+      if (meta?.nonce === nonce) unlinkSync(lockFile)
+    } catch {}
+  }
+}
+export async function writePreferences({ content, expectedVersion, file = preferencesPath, checkWritable, lockOptions } = {}) {
+  if (typeof content !== 'string') throw Error('Invalid argument: content')
+  if (expectedVersion !== null && (typeof expectedVersion !== 'string' || !VERSION_PATTERN.test(expectedVersion)))
+    throw Error('Invalid argument: expectedVersion')
+  checkWritable?.()
+  const normalized = normalizePreferences(content)
+  if (Buffer.byteLength(normalized, 'utf8') > PREFERENCES_MAX_BYTES)
+    throw preferenceError('PREFERENCES_TOO_LARGE', 'Preferences exceed the 16 KiB limit.')
+  return withPreferencesLock(async () => {
+    checkWritable?.()
+    const current = readPreferences(file)
+    if (expectedVersion !== current.version)
+      throw preferenceError('PREFERENCES_CONFLICT', 'Preferences changed. Reload preferences and try again.')
+    if (normalized.trim() === '') {
+      try {
+        unlinkSync(file)
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e
+      }
+      return { content: '', version: null }
+    }
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+    const tmp = file + '.' + randomBytes(6).toString('hex')
+    writeFileSync(tmp, normalized, { flag: 'wx', mode: 0o600, encoding: 'utf8' })
+    replaceFile(tmp, file)
+    return { content: normalized, version: preferencesVersionOf(normalized) }
+  }, { lockFile: file + '.lock', ...lockOptions })
+}
 export function titleSettings(input = {}) {
   const { titlePrefixEnabled } = { ...titleDefaults, ...input }
   const legacy = Object.hasOwn(input, 'titlePrefixMode')
@@ -32,7 +255,7 @@ export function readConnection(file = connection) {
   if (!validPort(port) || typeof enabled !== 'boolean' || typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token))
     throw Error('Invalid WhalePort settings.')
   return {
-    port, token, enabled, active: active === true, ...titleSettings(config),
+    port, token, enabled, active: active === true, ...titleSettings(config), ...preferencesSettings(config),
     ...(config.pid !== undefined && { pid: config.pid }),
     ...(config.profile !== undefined && { profile: normalizeProfile(config.profile) }),
   }

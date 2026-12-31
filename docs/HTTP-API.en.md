@@ -76,7 +76,7 @@ def call(operation, **args):
 print(call("models"))
 ```
 
-## Thirteen operations
+## Fifteen operations
 
 Brackets mark optional fields. Strings must be nonblank. `timeoutMs` and `limit` are integers, `autoHandoff` is a boolean, and `respond` also accepts the booleans and arrays below. Extra fields are rejected. MCP tools share this contract.
 
@@ -84,7 +84,9 @@ Brackets mark optional fields. Strings must be nonblank. `timeoutMs` and `limit`
 | --- | --- | --- |
 | `workspaces` | `{}` | Array of workspaces, each with `workspaceId`, `workspaceTitle`, `workspacePath`, plus `workspaceAdditionalDirectories` and `sessionCount` on DSH 0.4 |
 | `models` | `[provider]` | Array grouped by `provider`; each group has `models` or `error`, and each model has `model`, `efforts`, and optional `defaultEffort` |
-| `permissions` | `[sessionId]` | Preset catalog and optional session permissions |
+| `permissions` | `[sessionId]` | Preset catalog, optional session permissions, and `preferencesVersion` / `preferencesError` |
+| `preferences` | `{}` | Read shared dispatch preferences: `{ content, version, editable, profile }` |
+| `setPreferences` | `content, expectedVersion` | Update or clear shared dispatch preferences with cross-process lock and version check |
 | `sessions` | `[cwd \| workspaceId], [query], [limit]` | Light summaries of top-level sessions by recent activity, without activating cold ones |
 | `dispatch` | `cwd` or `workspaceId` (exactly one), `model, prompt, [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | Create a new top-level session and return a receipt (including the matched `workspaceId`); a rejected workspace match creates no session and returns ranked candidates |
 | `resume` | `sessionId, prompt, [model], [effort], [permission], [title], [client], [interactionMode], [autoHandoff], [mode]` | Append a message to an idle top-level session, or steer a running session with `mode: steer` |
@@ -115,6 +117,14 @@ All request bodies reject extra fields (`additionalProperties: false`); string f
 | Field | Required | Type / range | Default | Notes & constraints |
 | --- | --- | --- | --- | --- |
 | `provider` | No | Non-empty string | All providers | Provider ID to filter the model catalog. |
+
+- **`preferences`**: Send `{}`; no request fields. Returns `{ content, version, editable, profile }`. Unreadable or oversized files return an error without affecting other operations.
+- **`setPreferences`**: Requires enabling the per-instance external-edit toggle in WhalePort settings (default `false`). Preferences are free-form text interpreted by calling agents rather than enforced server-side or injected into downstream prompts.
+
+| Field | Required | Type / range | Default | Notes & constraints |
+| --- | --- | --- | --- | --- |
+| `content` | Yes | String (empty allowed) | None | Full Markdown text (max 16 KiB UTF-8); empty or whitespace clears and deletes the file. |
+| `expectedVersion` | Yes | 16-char lowercase hex or `null` | None | Current logical version; `null` when missing, empty, or whitespace-only. |
 
 - **`permissions`**:
 

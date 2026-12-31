@@ -1,12 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { environmentHost, host, selection, task, titleHost } from './host.js'
 import { answerOf } from '../src/gate.js'
 import { tools, validate } from '../src/tools.js'
 import { operations } from '../src/core.js'
+import { PREFERENCES_MAX_BYTES, readPreferences, withPreferencesLock, writePreferences } from '../src/local.js'
 const id = { sessionId: 's' }
 // 临时目录树：返回新建子目录的原始路径，派发匹配时由 core 解析为物理路径。
 function tree(t) {
@@ -387,12 +389,17 @@ test('查询和切换会话权限，显式标题按宿主回执判断截断', as
   api.dispose()
 })
 
-test('无权限服务仍校验顶层会话，非法参数与改名失败均拒发', async () => {
+test('无权限服务仍校验顶层会话，非法参数与改名失败均拒发', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'whale-noperm-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const h = titleHost(), api = operations(h.ctx)
   for (const patch of [{ permission: 'custom' }, { permission: 'unknown' }, { title: '\0' }, { client: ' ' }])
     await assert.rejects(api.dispatch({ ...task, ...patch }))
   delete h.ctx.get
-  assert.deepEqual(await api.permissions(id), { available: false, defaultPreset: null, options: [] })
+  assert.deepEqual(
+    await api.permissions(id, undefined, { preferencesFile: join(dir, 'preferences.md') }),
+    { available: false, defaultPreset: null, options: [], preferencesVersion: null },
+  )
   await assert.rejects(api.dispatch({ ...task, permission: 'auto' }))
   h.ctx.sessionController.rename = () => { throw Error('rename failed') }
   await assert.rejects(api.dispatch({ ...task, title: '任务' }), /s .*rename failed/)
@@ -2099,12 +2106,24 @@ test('configure 非法 model 或 effort 前置短路：不改权限、不切模�
   h.agent.model.current = current
   assert.deepEqual((await api.configure({ ...id, autoHandoff: true })).selection, selection)
 })
-test('validate 校验 configure 至少一项、autoHandoff 布尔与 sessions/progress limit 范围，共注册 13 个操作', () => {
-  assert.equal(tools.length, 13)
+test('validate 校验 configure 至少一项、autoHandoff 布尔与 sessions/progress limit 范围，共注册 15 个操作', () => {
+  assert.equal(tools.length, 15)
   assert.deepEqual(tools.map(t => t.name), [
     'models', 'workspaces', 'permissions', 'dispatch', 'resume', 'respond', 'status', 'wait', 'result',
-    'progress', 'sessions', 'stop', 'configure',
+    'progress', 'sessions', 'stop', 'configure', 'preferences', 'setPreferences',
   ])
+  assert.equal(tools.find(t => t.name === 'preferences').annotations.readOnlyHint, true)
+  assert.equal(tools.find(t => t.name === 'setPreferences').annotations.readOnlyHint, false)
+  assert.equal(tools.find(t => t.name === 'wait').annotations.readOnlyHint, false)
+  validate('preferences', {})
+  assert.throws(() => validate('preferences', { extra: 1 }))
+  validate('setPreferences', { content: '', expectedVersion: null })
+  validate('setPreferences', { content: 'hello', expectedVersion: '0123456789abcdef' })
+  assert.throws(() => validate('setPreferences', { content: 'hello' }), /Missing expectedVersion/)
+  assert.throws(() => validate('setPreferences', { expectedVersion: null }), /Missing content/)
+  assert.throws(() => validate('setPreferences', { content: 'hello', expectedVersion: 'INVALID' }))
+  assert.throws(() => validate('setPreferences', { content: 'hello', expectedVersion: '' }))
+  assert.throws(() => validate('dispatch', { ...task, prompt: '   ' }))
   assert.throws(() => validate('configure', { ...id, autoHandoff: 1 }))
   validate('configure', { ...id, model: 'zai/glm' })
   validate('configure', { ...id, effort: 'max' })
@@ -2169,4 +2188,242 @@ test('sessions 支持按 workspaceId 精确筛选并区分同主目录多工作�
   assert.equal(byCwd.length, 3)
   await assert.rejects(api.sessions({ workspaceId: 'missing' }), /Unknown DSH workspaceId\./)
   await assert.rejects(api.sessions({ cwd: shared, workspaceId: 'ws-a' }), /at most one of cwd and workspaceId/)
+})
+
+test('preferences 读写、清空、逻辑版本一致性、CRLF/BOM 规范化、异常隔离与写锁复检', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'whale-pref-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'preferences.md')
+  const h = titleHost()
+  const api = operations(h.ctx)
+  let writable = true
+  const settings = { profile: 'desktop', isPreferencesWritable: () => writable, preferencesFile: file }
+
+  // 1. 文件不存在：返回空串与 null 版本，permissions 带 preferencesVersion: null
+  const empty = await api.preferences({}, undefined, settings)
+  assert.deepEqual(empty, { content: '', version: null, editable: true, profile: 'desktop' })
+  assert.equal((await api.permissions({}, undefined, settings)).preferencesVersion, null)
+
+  // 2. 手工空文件与全空白文件：logic version 仍为 null，传 expectedVersion: null 可写入
+  writeFileSync(file, '   \r\n\t  ', 'utf8')
+  assert.deepEqual(await api.preferences({}, undefined, settings), { content: '', version: null, editable: true, profile: 'desktop' })
+  const saved = await api.setPreferences({ content: '\uFEFF第一行\r\n第二行\r第三行', expectedVersion: null }, undefined, settings)
+  assert.equal(saved.content, '第一行\n第二行\n第三行')
+  assert.match(saved.version, /^[0-9a-f]{16}$/)
+  assert.equal(saved.profile, 'desktop')
+  assert.equal(saved.editable, true)
+  assert.equal((await api.permissions({}, undefined, settings)).preferencesVersion, saved.version)
+
+  // 3. 已有有效正文时传 null 拒绝覆盖
+  await assert.rejects(
+    api.setPreferences({ content: 'overwrite', expectedVersion: null }, undefined, settings),
+    /Preferences changed/,
+  )
+
+  // 4. 正确版本可清空（删除文件）
+  const cleared = await api.setPreferences({ content: '  \n ', expectedVersion: saved.version }, undefined, settings)
+  assert.deepEqual(cleared, { content: '', version: null, editable: true, profile: 'desktop' })
+  assert.equal((await api.permissions({}, undefined, settings)).preferencesVersion, null)
+
+  // 5. 超过 16 KiB：writePreferences 拒绝；手工超限文件、超大文件与非普通文件均安全隔离
+  const big = 'a'.repeat(PREFERENCES_MAX_BYTES + 1)
+  await assert.rejects(api.setPreferences({ content: big, expectedVersion: null }, undefined, settings), /16 KiB/)
+  // 原始因 CRLF 超过 16 KiB 但规范化后恰好等于 16 KiB：必须正常读取
+  const crlfExact = 'a\r\n'.repeat(PREFERENCES_MAX_BYTES / 2)
+  assert.ok(Buffer.byteLength(crlfExact, 'utf8') > PREFERENCES_MAX_BYTES)
+  writeFileSync(file, crlfExact, 'utf8')
+  assert.equal(Buffer.byteLength(readPreferences(file).content, 'utf8'), PREFERENCES_MAX_BYTES)
+  writeFileSync(file, big, 'utf8')
+  assert.throws(() => readPreferences(file), { code: 'PREFERENCES_TOO_LARGE' })
+  writeFileSync(file, 'z'.repeat(PREFERENCES_MAX_BYTES * 2 + 100), 'utf8')
+  assert.throws(() => readPreferences(file), { code: 'PREFERENCES_TOO_LARGE' })
+  const permBig = await api.permissions({}, undefined, settings)
+  assert.equal(permBig.preferencesError, 'PREFERENCES_TOO_LARGE')
+  assert.equal(permBig.preferencesVersion, undefined)
+  // 目录等非普通文件报错 PREFERENCES_UNREADABLE
+  rmSync(file)
+  mkdirSync(file)
+  assert.throws(() => readPreferences(file), { code: 'PREFERENCES_UNREADABLE' })
+  rmSync(file, { recursive: true })
+  // 原有其他操作不受影响
+  assert.ok(Array.isArray(api.workspaces()))
+  assert.ok(Array.isArray(await api.models({})))
+
+  // 6. 非法 UTF-8：读取报错且 permissions 返回 PREFERENCES_UNREADABLE
+  writeFileSync(file, Buffer.from([0xff, 0xfe, 0xfd]))
+  assert.throws(() => readPreferences(file), { code: 'PREFERENCES_UNREADABLE' })
+  assert.equal((await api.permissions({}, undefined, settings)).preferencesError, 'PREFERENCES_UNREADABLE')
+  rmSync(file)
+
+  // 7. 并发写竞争：两个同版本写操作只有一个成功
+  const results = await Promise.allSettled([
+    api.setPreferences({ content: 'A', expectedVersion: null }, undefined, settings),
+    api.setPreferences({ content: 'B', expectedVersion: null }, undefined, settings),
+  ])
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
+  assert.equal(results.filter(r => r.status === 'rejected').length, 1)
+  const winnerVersion = results.find(r => r.status === 'fulfilled').value.version
+
+  // 8. 等锁期间关闭外部写入开关：获取锁后复检拒绝
+  let releaseHolder
+  const holderReady = new Promise(resolve => {
+    void withPreferencesLock(async () => {
+      resolve()
+      await new Promise(done => { releaseHolder = done })
+    }, { lockFile: file + '.lock', retryMs: 10 })
+  })
+  await holderReady
+  const pendingWrite = writePreferences({
+    content: 'blocked-after-lock',
+    expectedVersion: winnerVersion,
+    file,
+    checkWritable: () => {
+      if (!writable) throw Error('External preference edits are disabled in WhalePort settings (desktop).')
+    },
+    lockOptions: { retryMs: 10, timeoutMs: 2000 },
+  })
+  writable = false
+  releaseHolder()
+  await assert.rejects(pendingWrite, /disabled in WhalePort settings \(desktop\)/)
+
+  // 9. 锁被长期占用时超时报错
+  let releaseTimeoutHolder
+  const holdAgain = new Promise(resolve => {
+    void withPreferencesLock(async () => {
+      resolve()
+      await new Promise(done => { releaseTimeoutHolder = done })
+    }, { lockFile: file + '.lock', retryMs: 10 })
+  })
+  await holdAgain
+  await assert.rejects(
+    withPreferencesLock(() => {}, { lockFile: file + '.lock', retryMs: 10, timeoutMs: 60 }),
+    /Preferences are busy/,
+  )
+  releaseTimeoutHolder()
+})
+
+test('跨进程写锁：存活 PID 超时不被抢占、死亡 PID 可恢复、不可删除陈旧锁按时报错不阻塞', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'whale-xproc-'))
+  t.after(() => {
+    try { chmodSync(dir, 0o700) } catch {}
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const file = join(dir, 'preferences.md')
+  const lockFile = file + '.lock'
+  const localUrl = new URL('../src/local.js', import.meta.url).href
+
+  // 1. 两个独立子进程竞争写入同一 expectedVersion: null，其中进程 A 持锁超过 staleMs（50ms）也不得被抢占
+  const worker = (content, pauseMs) => new Promise((resolve, reject) => {
+    const script = `
+      import { writePreferences } from ${JSON.stringify(localUrl)};
+      try {
+        const res = await writePreferences({
+          content: ${JSON.stringify(content)},
+          expectedVersion: null,
+          file: ${JSON.stringify(file)},
+          lockOptions: { staleMs: 50, timeoutMs: 2000, retryMs: 10 },
+        });
+        console.log(JSON.stringify({ ok: true, res }));
+      } catch (e) {
+        console.log(JSON.stringify({ ok: false, error: e.message }));
+      }
+    `
+    const code = pauseMs > 0
+      ? `
+        import { withPreferencesLock, writePreferences } from ${JSON.stringify(localUrl)};
+        import { writeFileSync } from 'node:fs';
+        await withPreferencesLock(async () => {
+          console.log('LOCKED');
+          await new Promise(r => setTimeout(r, ${pauseMs}));
+          writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(content)}, 'utf8');
+        }, { lockFile: ${JSON.stringify(lockFile)}, staleMs: 50, timeoutMs: 2000, retryMs: 10 });
+        console.log(JSON.stringify({ ok: true }));
+      `
+      : script
+    const cp = spawn(process.execPath, ['--input-type=module', '-e', code])
+    let out = '', err = ''
+    cp.stdout.on('data', d => { out += d })
+    cp.stderr.on('data', d => { err += d })
+    cp.on('error', reject)
+    cp.on('close', exit => resolve({ exit, out, err }))
+  })
+  const holder = worker('A', 120)
+  // 稍等让 holder 先拿到锁，再启动竞争进程 B（会在 holder 持锁超过 staleMs=50ms 后仍在等待）
+  await new Promise(r => setTimeout(r, 30))
+  const contender = await worker('B', 0)
+  const holderRes = await holder
+  assert.equal(holderRes.exit, 0, holderRes.err)
+  assert.equal(contender.exit, 0, contender.err)
+  const contenderJson = JSON.parse(contender.out.trim())
+  assert.equal(contenderJson.ok, false)
+  assert.match(contenderJson.error, /Preferences changed/)
+  assert.equal(readPreferences(file).content, 'A')
+
+  // 2. 死亡 PID 留下的陈旧锁可以正常恢复；两个独立子进程连续 20 轮并发恢复陈旧锁时，每轮必须恰好 1 成功 1 冲突
+  writeFileSync(lockFile, JSON.stringify({ pid: 999999, nonce: 'dead', createdAt: Date.now() }), 'utf8')
+  const recovered = await writePreferences({
+    content: 'recovered',
+    expectedVersion: readPreferences(file).version,
+    file,
+    lockOptions: { staleMs: 50, timeoutMs: 500, retryMs: 10 },
+  })
+  assert.equal(recovered.content, 'recovered')
+
+  const raceDir = join(dir, 'stale-race')
+  mkdirSync(raceDir)
+  for (let i = 0; i < 20; i++) {
+    const rFile = join(raceDir, `pref-${i}.md`)
+    writeFileSync(rFile + '.lock', JSON.stringify({ pid: 999999, nonce: 'dead-' + i, createdAt: 0 }), 'utf8')
+    const runRace = (val) => new Promise((resolve, reject) => {
+      const code = `
+        import { writePreferences } from ${JSON.stringify(localUrl)};
+        try {
+          const res = await writePreferences({ content: ${JSON.stringify(val)}, expectedVersion: null, file: ${JSON.stringify(rFile)} });
+          console.log(JSON.stringify({ ok: true, res }));
+        } catch (e) {
+          console.log(JSON.stringify({ ok: false, error: e.message }));
+        }
+      `
+      const cp = spawn(process.execPath, ['--input-type=module', '-e', code])
+      let out = '', err = ''
+      cp.stdout.on('data', d => { out += d })
+      cp.stderr.on('data', d => { err += d })
+      cp.on('error', reject)
+      cp.on('close', exit => resolve({ exit, out, err }))
+    })
+    const [a, b] = await Promise.all([runRace('A-' + i), runRace('B-' + i)])
+    assert.equal(a.exit, 0, a.err)
+    assert.equal(b.exit, 0, b.err)
+    const ja = JSON.parse(a.out.trim())
+    const jb = JSON.parse(b.out.trim())
+    const wins = [ja, jb].filter(x => x.ok)
+    const losses = [ja, jb].filter(x => !x.ok)
+    assert.equal(wins.length, 1, `round ${i}: expected exactly 1 winner, got ${a.out} / ${b.out}`)
+    assert.match(losses[0].error, /Preferences changed/)
+    assert.equal(readPreferences(rFile).content, wins[0].res.content)
+  }
+
+  // 3. 陈旧锁无法改名删除时（父目录只读），在 timeoutMs 内异步超时报错而不死循环阻塞
+  const roDir = join(dir, 'ro')
+  mkdirSync(roDir)
+  t.after(() => { try { chmodSync(roDir, 0o700) } catch {} })
+  const roLock = join(roDir, 'preferences.md.lock')
+  writeFileSync(roLock, JSON.stringify({ pid: 999999, nonce: 'stuck', createdAt: 0 }), 'utf8')
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    chmodSync(roDir, 0o555)
+    let ticks = 0
+    const timer = setInterval(() => { ticks++ }, 15)
+    const started = Date.now()
+    try {
+      await assert.rejects(
+        withPreferencesLock(() => {}, { lockFile: roLock, staleMs: 10, timeoutMs: 80, retryMs: 10 }),
+        /Preferences are busy/,
+      )
+    } finally {
+      clearInterval(timer)
+      chmodSync(roDir, 0o700)
+    }
+    assert.ok(Date.now() - started < 500, 'lock timeout should not hang')
+    assert.ok(ticks >= 1, 'event loop should remain responsive while waiting for lock')
+  }
 })

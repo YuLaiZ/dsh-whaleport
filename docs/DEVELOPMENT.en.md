@@ -37,7 +37,7 @@ flowchart TB
         UI["Settings UI (src/client.js)"]
     end
 
-    CLI -->|"POST /v1/*"| Index["src/index.js + src/tools.js<br/>auth & 13-tool validation"]
+    CLI -->|"POST /v1/*"| Index["src/index.js + src/tools.js<br/>auth & 15-tool validation"]
     HTTP -->|"POST /v1/* or /mcp"| Index
     UI -->|"/api/whaleport/settings"| Local["src/local.js<br/>connection / launchers / Skills"]
 
@@ -46,9 +46,10 @@ flowchart TB
     Core --> DSH["DSH Host services<br/>sessions / models / subagents / jobs / presets"]
 ```
 
-- `src/client.js` loads the settings UI in the host. `src/index.js` registers the host settings route, manages loopback, authentication, and ports, and passes source and title-prefix settings to `src/core.js`. `src/local.js` handles connection paths, managed CLI launchers, and Skill directory links. Both launchers share `SHIM_VERSION`. Increment it only when installed scripts need an update. WhalePort treats unversioned managed scripts as version 0 and upgrades only older scripts when their paths are valid.
-- `bin/whaleport.mjs` parses CLI arguments, launches stdio on demand, and slices long CLI waits (up to 240 seconds per HTTP request, supporting up to 24 hours via `--timeout-ms` and `--until-done`, separate from the 30-minute per-request limit shared by HTTP and MCP). `src/tools.js` defines shared validation and tool descriptions for all 13 tools across both MCP transports and the HTTP API.
+- `src/client.js` loads the settings UI in the host. `src/index.js` registers the host settings route, manages loopback, authentication, and ports (`/v1/` allows mixed-case names guarded by the exact tool allow-list), passes source, title-prefix settings, and a live `isPreferencesWritable` getter to `src/core.js`, and exposes a separate `savePreferences` action for the Settings UI. `src/local.js` handles connection paths, managed CLI launchers, Skill directory links, and the shared `~/.dsh/whaleport/preferences.md` store (bounded raw read of `32 KiB + 4` bytes, 16 KiB post-normalization limit, BOM/CRLF normalization, 16-hex `sha256` logical version, and a cross-process write lock using `.recover` mutual exclusion plus atomic rename cleanup). Both launchers share `SHIM_VERSION`. Increment it only when installed scripts need an update. WhalePort treats unversioned managed scripts as version 0 and upgrades only older scripts when their paths are valid.
+- `bin/whaleport.mjs` parses CLI arguments, launches stdio on demand, and slices long CLI waits (up to 240 seconds per HTTP request, supporting up to 24 hours via `--timeout-ms` and `--until-done`, separate from the 30-minute per-request limit shared by HTTP and MCP). `src/tools.js` defines shared validation (supporting nullable union types, `allowEmpty` scoped solely to `setPreferences.content`, and `pattern` checks for versions) and `readOnlyHint` annotations for all 15 tools (`wait` is `false` because it claims pending approvals and stops the handoff timer) across both MCP transports and the HTTP API.
 - `src/core.js` integrates workspaces, models, sessions, subagents, and workflows:
+  - `permissions` attaches optional `preferencesVersion` (`null` when missing/empty/whitespace) or `preferencesError` without altering the array shapes of `models` / `workspaces` or blocking existing operations; `preferences` (read-only, returning `editable` and `profile`) and `setPreferences` (pre-lock and in-lock live `preferencesWritable` checks, default `false`) never inject preferences into `dispatch` prompts.
   - Selects and checks the target session's model with `agent.model.select/current`. Calling `sessionController.selectModel` would update the default for manually created sessions.
   - Submission applies permissions and titles before registering `interactionMode` and `autoHandoff` just before `prompt`. Failure restores the prior state. Routing and `autoHandoff` live in memory only.
   - `errorTracker` listens to `llm/retry`, `turn/end`, `turn/start`, and `session/disposed`, passing through the 6 allow-listed `LlmFailure` fields into `error` and `runtimeErrors`. `wait` marks only entries actually included in the returned snapshot so errors report once without false positives.

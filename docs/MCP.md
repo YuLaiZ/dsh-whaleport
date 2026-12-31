@@ -85,7 +85,7 @@
 
 配置完成并重启/重载客户端后，可以通过以下两步确认已经真正连上本机 DSH：
 
-1. 检查客户端的 MCP 工具列表，确认 `whaleport` 下出现了 `workspaces`、`models`、`permissions`、`sessions`、`dispatch`、`resume`、`configure`、`stop`、`status`、`progress`、`wait`、`result`、`respond` 共 13 个工具。
+1. 检查客户端的 MCP 工具列表，确认 `whaleport` 下出现了 `workspaces`、`models`、`permissions`、`sessions`、`dispatch`、`resume`、`configure`、`stop`、`status`、`progress`、`wait`、`result`、`respond`、`preferences`、`setPreferences` 共 15 个工具。
 2. 在对话里让 AI 帮你“查询一下 DSH 当前有哪些工作区和可用模型”，确认能返回实际列表（`stdio` 模式下仅列出工具名还不足以说明已连上服务）。
 
 ## 完整工具与参数参考
@@ -96,13 +96,15 @@
 - 所有字符串参数不得为空或纯空白；单次请求体上限 1 MiB。
 - MCP 单次 `wait` 上限为 30 分钟（`timeoutMs` 整数 `1`–`1800000`）。
 
-### 13 个工具总览
+### 15 个工具总览
 
 | 工具名 | 用途 | 必填参数 | 可选参数 |
 | --- | --- | --- | --- |
 | `workspaces` | 列出已登记的工作区 | 无 | 无 |
 | `models` | 列出模型路由与支持的推理强度 | 无 | `provider` |
-| `permissions` | 列出权限预设目录，可选查询会话当前权限 | 无 | `sessionId` |
+| `permissions` | 列出权限预设目录，可选查询会话当前权限及 `preferencesVersion` / `preferencesError` | 无 | `sessionId` |
+| `preferences` | 只读获取共享调用偏好、版本号、可编辑状态与当前 `profile` | 无 | 无 |
+| `setPreferences` | 按版本校验更新或清空共享调用偏好（需开启当前实例外部修改开关） | `content`, `expectedVersion` | 无 |
 | `sessions` | 按最近活动轻量列出顶层未归档会话 | 无 | `cwd`, `workspaceId`, `query`, `limit` |
 | `dispatch` | 新建顶层会话并异步提交任务 | `cwd` / `workspaceId`（二选一）, `model`, `prompt` | `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff` |
 | `resume` | 向空闲顶层会话追加新指令，或用 `mode: steer` 向运行中会话插队纠偏 | `sessionId`, `prompt` | `model`, `effort`, `permission`, `title`, `client`, `interactionMode`, `autoHandoff`, `mode` |
@@ -131,6 +133,19 @@
 | 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
 | `sessionId` | 否 | 非空字符串 | — | 顶层会话 ID。传 `{}` 仅列预设目录；传入时同时查询 `current.preset`（已知非自定义预设另含 `sandbox`、`approval`）。`options[]` 中带 `requiresConfirmation: true` 的预设须先向用户确认风险后再选用。 |
+
+#### `preferences`
+
+无参数（传 `{}`，标 `readOnlyHint: true`）。返回 `{ content, version, editable, profile }`。
+
+#### `setPreferences`
+
+标 `readOnlyHint: false`。需在当前实例 WhalePort 设置页开启外部修改开关（默认关闭）。偏好为自由文本，由调用方 Agent 按 Skill 理解执行，服务端不强制执行且不自动拼接进下游提示词。
+
+| 参数 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `content` | 是 | 字符串（允许为空） | 无 | 完整 Markdown 正文（上限 16 KiB UTF-8），空或纯空白表示清空并删除文件。 |
+| `expectedVersion` | 是 | 16 位小写 hex 或 `null` | 无 | 当前逻辑版本；文件不存在/空文件/全空白时为 `null`。 |
 
 #### `sessions`
 

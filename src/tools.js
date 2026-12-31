@@ -44,7 +44,12 @@ const fields = {
   agentId: 'Subagent session ID from activeSubagents. Reads that one subagent of the root session.',
   sinceCursor: 'Event cursor from an earlier progress call. Returns only later steps within the recent window.',
   timeoutMs: 'Wait budget in milliseconds (default 30000). On timeout, wait again with the same session ID.',
+  content: 'Full Markdown preferences text, or empty string to clear. Maximum 16 KiB UTF-8.',
+  expectedVersion: 'Current version from preferences, or null when no preferences are set yet.',
 }
+const readOnlyTools = new Set([
+  'models', 'workspaces', 'permissions', 'status', 'result', 'progress', 'sessions', 'preferences',
+])
 // Per-operation field variants keep same-named parameters from sharing one schema or description.
 const overrides = {
   progress: {
@@ -59,6 +64,10 @@ const overrides = {
   sessions: {
     cwd: { description: 'Absolute workspace path used to filter sessions.' },
     workspaceId: { description: 'Exact DSH workspace ID returned by workspaces. Mutually exclusive with cwd.' },
+  },
+  setPreferences: {
+    content: { type: 'string', allowEmpty: true },
+    expectedVersion: { type: ['string', 'null'], pattern: '^[0-9a-f]{16}$' },
   },
 }
 const definitions = {
@@ -99,29 +108,44 @@ const definitions = {
     ['sessionId'],
     ['permission', 'interactionMode', 'autoHandoff', 'model', 'effort'],
   ],
+  preferences: [
+    'Read user WhalePort dispatch preferences, current version, editability, and active instance profile.',
+    [],
+  ],
+  setPreferences: [
+    'Update or clear user WhalePort dispatch preferences with optimistic version checking. Requires explicit user request and external edit permission enabled in settings.',
+    ['content', 'expectedVersion'],
+  ],
 }
 export const tools = Object.entries(definitions).map(([name, [description, required, optional = []]]) => ({
   name,
   description,
+  annotations: { readOnlyHint: readOnlyTools.has(name) },
   inputSchema: {
     type: 'object',
     additionalProperties: false,
     required,
     properties: Object.fromEntries(
-      [...required, ...optional].map((key) => [
-        key,
-        {
-          description: fields[key],
-          ...(types[key] ?? string),
-          ...overrides[name]?.[key],
-        },
-      ]),
+      [...required, ...optional].map((key) => {
+        const override = overrides[name]?.[key] ?? {}
+        const base = override.allowEmpty ? { type: 'string' } : (types[key] ?? string)
+        return [key, { description: fields[key], ...base, ...override }]
+      }),
     ),
   },
 }))
 function check(schema, value, key) {
   const invalid = () => { throw Error('Invalid argument: ' + key) }
   if (schema.enum && !schema.enum.includes(value)) invalid()
+  if (Array.isArray(schema.type)) {
+    if (value === null) {
+      if (schema.type.includes('null')) return
+      invalid()
+    }
+    const nonNull = schema.type.filter((type) => type !== 'null')
+    if (nonNull.length !== 1) invalid()
+    return check({ ...schema, type: nonNull[0] }, value, key)
+  }
   switch (schema.type) {
     case 'object':
       if (!value || typeof value !== 'object' || Array.isArray(value)) invalid()
@@ -143,7 +167,8 @@ function check(schema, value, key) {
       if (typeof value !== 'boolean') invalid()
       break
     case 'string':
-      if (typeof value !== 'string' || !value.trim()) invalid()
+      if (typeof value !== 'string' || (!schema.allowEmpty && !value.trim())) invalid()
+      if (schema.pattern && !new RegExp(schema.pattern).test(value)) invalid()
   }
 }
 export function validate(name, args) {

@@ -76,7 +76,7 @@ def call(operation, **args):
 print(call("models"))
 ```
 
-## 十三个操作
+## 十五个操作
 
 方括号表示可选字段。字符串不得为空白。`timeoutMs`、`limit` 为整数，`autoHandoff` 为布尔值，`respond` 还支持下文列出的布尔值和数组。拒绝额外字段。MCP 工具共用这套参数。
 
@@ -84,7 +84,9 @@ print(call("models"))
 | --- | --- | --- |
 | `workspaces` | `{}` | 工作区数组，每项含 `workspaceId`、`workspaceTitle`、`workspacePath`、DSH 0.4 下的 `workspaceAdditionalDirectories` 与 `sessionCount` |
 | `models` | `[provider]` | 按 `provider` 分组的数组；每组含 `models` 或 `error`，每个模型含 `model`、`efforts` 及可选 `defaultEffort` |
-| `permissions` | `[sessionId]` | 预设目录与可选的会话权限 |
+| `permissions` | `[sessionId]` | 预设目录、可选的会话权限及 `preferencesVersion` / `preferencesError` |
+| `preferences` | `{}` | 读取共享调用偏好，返回 `{ content, version, editable, profile }` |
+| `setPreferences` | `content, expectedVersion` | 按逻辑版本校验更新或清空共享调用偏好（跨进程写锁，默认关闭外部写入） |
 | `sessions` | `[cwd \| workspaceId], [query], [limit]` | 按最近活动排列的顶层会话轻量摘要，不激活冷会话 |
 | `dispatch` | `cwd` 或 `workspaceId`（二选一）, `model, prompt, [effort], [permission], [title], [client], [interactionMode], [autoHandoff]` | 新建独立顶层会话并返回接收回执（含命中的 `workspaceId`）；工作区匹配被拒时不创建会话并按优先级返回候选 |
 | `resume` | `sessionId, prompt, [model], [effort], [permission], [title], [client], [interactionMode], [autoHandoff], [mode]` | 向空闲、未归档的顶层会话追加消息，或用 `mode: steer` 向运行中会话插队纠偏 |
@@ -115,6 +117,14 @@ print(call("models"))
 | 字段 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
 | `provider` | 否 | 非空字符串 | 全部供应商 | 供应商 ID，筛选模型目录。 |
+
+- **`preferences`**：传 `{}`，无请求字段。返回 `{ content, version, editable, profile }`；偏好文件异常（超限/编码错误/不可读）时明确报错且不影响其余操作。
+- **`setPreferences`**：需在当前实例 WhalePort 设置页开启外部修改开关（默认 `false`）。偏好为自由文本，由调用方 Agent 理解执行，服务端不强制执行且不自动拼接进下游提示词。
+
+| 字段 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `content` | 是 | 字符串（允许为空） | 无 | 完整 Markdown 正文（上限 16 KiB UTF-8），空或纯空白表示清空并删除文件。 |
+| `expectedVersion` | 是 | 16 位小写 hex 或 `null` | 无 | 当前逻辑版本；文件不存在/空文件/全空白时为 `null`。 |
 
 - **`permissions`**：
 

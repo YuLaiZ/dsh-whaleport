@@ -23,6 +23,7 @@ Global & built-in commands: `--profile <name>` or `--profile=<name>` (letters, d
 | `result` | `SESSION` | None (read-only; includes `reply` when completed) |
 | `wait` | `SESSION` | `--timeout-ms MS` (`1`–`86400000`, default `30000`, 240s HTTP slices) \| `--until-done` (mutex) |
 | `respond` | `SESSION` + 1 locator + 1 action | See sub-table below |
+| `preferences` | None (read); `--expected-version VER` (clear) | Read: no write flags. Write (`setPreferences`): `--set` (mutex `--clear`), `--content TEXT` (or UTF-8 stdin, rejects blank content), `--expected-version VER` (omit for `null` on `--set`; required on `--clear`). |
 
 `respond` flags (`SESSION` must be top-level `rootSessionId` and match any `sessionId` inside `--stdin` JSON):
 
@@ -44,11 +45,14 @@ Global & built-in commands: `--profile <name>` or `--profile=<name>` (letters, d
 whaleport workspaces
 whaleport permissions
 whaleport permissions SESSION
+whaleport preferences
 whaleport models
 whaleport models --provider zai-coding-cn
 whaleport sessions
 whaleport sessions --cwd "$PWD" --query review --limit 10
 ```
+
+`preferences` returns `{ content, version, editable, profile }` (shared `~/.dsh/whaleport/preferences.md`, max 16 KiB UTF-8, `version: null` when missing/empty/whitespace). To update via `setPreferences`, run `whaleport preferences --set [--expected-version VER] [--content TEXT]` (or pipe UTF-8 text on stdin; blank text is rejected to avoid accidental clears). To clear, run `whaleport preferences --clear --expected-version VER`. External writes require enabling the per-instance toggle in WhalePort settings (default `false`); `preferences` returns `editable` and `profile` so you can guide the user and display a draft before attempting a failing write.
 
 Check `available`, `defaultPreset` and `options`. Passing a session ID also reports `current` when available.
 Both send commands accept `--permission PRESET` (option value within the caller session's own permission, never `custom`; an option with `requiresConfirmation: true` needs the user's risk confirmation first), `--title TEXT` (pins the title and stops automatic summaries), and `--client NAME` (short caller label in client mode).

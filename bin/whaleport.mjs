@@ -85,7 +85,7 @@ async function main(argv) {
   let profile
   const valueOptions = new Set([
     '--cwd', '--workspace-id', '--provider', '--model', '--effort', '--prompt', '--permission', '--title', '--client', '--timeout-ms',
-    '--query', '--limit', '--agent', '--since-cursor',
+    '--query', '--limit', '--agent', '--since-cursor', '--content', '--expected-version',
     '--interaction-mode', '--interaction-id', '--call-id', '--decision', '--feedback', '--custom', '--answers-json', '--selected',
   ])
   for (let i = 0; i < argv.length && argv[i] !== '--'; i++) {
@@ -180,6 +180,14 @@ Setup & MCP:
   mcp [--profile <name>]        Start the stdio MCP server
   --help | --version            Show help or version
 
+Preferences:
+  preferences                   Read WhalePort dispatch preferences, version, editability and profile
+  preferences --set [--content TEXT] [--expected-version VER]
+                                Save preferences via setPreferences (omit --content to read UTF-8 stdin;
+                                rejects blank content; omit --expected-version when none are set yet)
+  preferences --clear --expected-version VER
+                                Clear preferences via setPreferences (requires explicit version)
+
 Notes:
   - --cwd defaults to the current directory; --cwd and --workspace-id are mutually exclusive.
   - When several workspaces share a main directory or none uses the path as its main directory, dispatch
@@ -214,6 +222,12 @@ Notes:
       'auto-handoff': { type: 'boolean' },
       'no-auto-handoff': { type: 'boolean' },
       'interaction-mode': { type: 'string' },
+      ...(name === 'preferences' && {
+        set: { type: 'boolean' },
+        clear: { type: 'boolean' },
+        content: { type: 'string' },
+        'expected-version': { type: 'string' },
+      }),
       ...(name === 'respond' && {
         ...Object.fromEntries(['interaction-id', 'call-id', 'decision', 'feedback', 'custom', 'answers-json']
           .map(k => [k, { type: 'string' }])),
@@ -225,7 +239,7 @@ Notes:
   })
   let { wait, 'timeout-ms': ms, 'until-done': untilDone, ...input } = values
   const send = ['dispatch', 'resume'].includes(name)
-  const positional = { sessions: 0, stop: 1, configure: 1, progress: 1 }[name]
+  const positional = { sessions: 0, stop: 1, configure: 1, progress: 1, preferences: 0 }[name]
   if (positionals.length > 1 || (wait && !send) || (ms !== undefined && !wait && name !== 'wait')
     || (positional !== undefined && positionals.length !== positional))
     throw Error('Invalid arguments. Run "whaleport --help" to see usage.')
@@ -286,11 +300,36 @@ Notes:
     if (process.stdin.isTTY) throw Error('Provide --prompt or pipe the task on stdin.')
     input.prompt = await readStdin()
   }
+  let opName = name
+  if (name === 'preferences') {
+    const { set, clear, content, 'expected-version': expectedVersionFlag } = input
+    if (set && clear) throw Error('Choose --set or --clear.')
+    if (!set && !clear) {
+      if (content !== undefined || expectedVersionFlag !== undefined)
+        throw Error('Use --set or --clear with --content or --expected-version.')
+      input = {}
+    } else if (clear) {
+      if (content !== undefined) throw Error('Cannot use --content with --clear.')
+      if (!expectedVersionFlag) throw Error('--clear requires --expected-version.')
+      opName = 'setPreferences'
+      input = { content: '', expectedVersion: expectedVersionFlag }
+    } else {
+      let text = content
+      if (text === undefined) {
+        if (process.stdin.isTTY) throw Error('Provide --content or pipe the preferences on stdin.')
+        text = await readStdin()
+      }
+      if (!text.trim()) throw Error('Preferences content cannot be empty with --set. Use --clear to remove preferences.')
+      const expectedVersion = expectedVersionFlag === undefined || expectedVersionFlag === '' ? null : expectedVersionFlag
+      opName = 'setPreferences'
+      input = { content: text, expectedVersion }
+    }
+  }
   let resolvedProfile = profile
   const invoke = (tool, args) => call(tool, args, undefined, 'cli', resolvedProfile, (selected) => {
     resolvedProfile = selected
   })
-  let result = await invoke(name, input)
+  let result = await invoke(opName, input)
   if (wait) {
     console.error(JSON.stringify(result))
     result = await invoke('wait', { sessionId: result.sessionId, ...timing, ...long })

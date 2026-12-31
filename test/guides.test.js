@@ -52,17 +52,17 @@ test('三套 Skill 各自包含全部引用，HTTP 和 MCP 参数示例符合工
   }
 })
 
-test('双语指南同步 13 个操作、运行态控制、自动转交、进展查看、模型热改与错误透传', () => {
+test('双语指南同步 15 个操作、运行态控制、自动转交、进展查看、模型热改与错误透传', () => {
   const names = tools.map((t) => t.name)
-  assert.equal(names.length, 13)
+  assert.equal(names.length, 15)
   for (const suffix of ['.md', '.en.md']) {
     const zh = suffix === '.md'
     const readme = read('README' + suffix)
-    assert.match(readme, zh ? /13 个核心操作/ : /thirteen operations/)
-    assert.doesNotMatch(readme, /9 个核心操作|12 个核心操作|nine operations|twelve operations/)
+    assert.match(readme, zh ? /15 个核心操作/ : /fifteen operations/)
+    assert.doesNotMatch(readme, /9 个核心操作|12 个核心操作|13 个核心操作|nine operations|twelve operations|thirteen operations/)
     for (const name of names) assert.ok(readme.includes(name), 'README' + suffix + ' ' + name)
     for (const term of ['autoHandoff', '--until-done', 'runtimeErrors', 'providerRetryAfterMs', 'profile', 'activeSubagents',
-      'selection', 'external', zh ? '60 秒' : '60 seconds',
+      'selection', 'external', 'preferencesVersion', 'preferencesError', zh ? '60 秒' : '60 seconds',
       zh ? '调用方当前会话权限' : "caller session's own permission", 'requiresConfirmation'])
       assert.ok(readme.includes(term), 'README' + suffix + ' ' + term)
     for (const file of ['docs/CLI', 'docs/HTTP-API', 'docs/MCP']) {
@@ -72,7 +72,7 @@ test('双语指南同步 13 个操作、运行态控制、自动转交、进展�
         'progress', 'activeSubagents', 'selection', 'external', 'truncated',
         zh ? '调用方当前会话权限' : "caller session's own permission", 'requiresConfirmation'])
         assert.ok(guide.includes(term), file + suffix + ' ' + term)
-      assert.doesNotMatch(guide, zh ? /九个操作|十二个操作|共 9 个工具|共 12 个工具/ : /Nine operations|nine tools|Twelve operations|twelve tools|all 12 tools/)
+      assert.doesNotMatch(guide, zh ? /九个操作|十二个操作|十三个操作|共 9 个工具|共 12 个工具|共 13 个工具/ : /Nine operations|nine tools|Twelve operations|twelve tools|all 12 tools|Thirteen operations|all 13 tools/)
     }
     const cli = read('docs/CLI' + suffix)
     for (const term of ['--auto-handoff', '--no-auto-handoff', '--until-done', '--agent', '--since-cursor',
@@ -178,8 +178,10 @@ test('帮助、双语指南和三套 Skill 说明多实例选择', () => {
   }
 })
 
-test('双语 CLI、HTTP API 与 MCP 手册的参数表覆盖全部 13 个操作及输入字段', () => {
+test('双语 CLI、HTTP API 与 MCP 手册的参数表覆盖全部 15 个操作及输入字段', () => {
   const cliFlagOf = {
+    content: '--content',
+    expectedVersion: '--expected-version',
     provider: '--provider',
     sessionId: 'SESSION',
     cwd: '--cwd',
@@ -321,13 +323,13 @@ test('三套 Skill 与会话工作流同步新开/复用会话取舍与子代理
   assert.equal(paragraphs.http, paragraphs.cli)
 })
 
-test('设置页内置 HTTP API 速查表覆盖全部 13 个操作及输入字段', () => {
+test('设置页内置 HTTP API 速查表覆盖全部 15 个操作及输入字段', () => {
   const client = read('src/client.js')
   const start = client.indexOf("className: 'wp-api-doc'")
   assert.ok(start >= 0, 'missing wp-api-doc block in src/client.js')
   const block = client.slice(start, client.indexOf('note(tr(', start))
   const rows = new Map()
-  for (const [, name, desc] of block.matchAll(/code\('([a-z]+)'\),\s*([^\n]+)/g)) rows.set(name, desc)
+  for (const [, name, desc] of block.matchAll(/code\('([a-zA-Z]+)'\),\s*([^\n]+)/g)) rows.set(name, desc)
   assert.equal(rows.size, tools.length)
   for (const tool of tools) {
     const desc = rows.get(tool.name)
@@ -336,4 +338,14 @@ test('设置页内置 HTTP API 速查表覆盖全部 13 个操作及输入字段
       assert.match(desc, new RegExp(`\\b${prop}\\b`), `src/client.js wp-api-doc ${tool.name} missing ${prop}`)
     }
   }
+})
+
+test('开发手册、MCP 故障排查与 CLI 快速开始不残留 13 工具数或无条件读取偏好', () => {
+  for (const file of ['docs/MCP.en.md', 'docs/DEVELOPMENT.md', 'docs/DEVELOPMENT.en.md', 'skills/whaleport-mcp/SKILL.md', 'skills/whaleport-mcp/references/troubleshooting.md']) {
+    const text = read(file)
+    assert.doesNotMatch(text, /\b(?:13|thirteen)\s+(?:tools|calls)\b|13[- ]tool|13 个工具|13 工具/i, file + ' still mentions 13 tools')
+  }
+  const cliSkill = read('skills/whaleport-cli/SKILL.md')
+  const quickBlock = cliSkill.split('## Quick start\n')[1]?.split('```sh\n')[1]?.split('\n```')[0] ?? ''
+  assert.doesNotMatch(quickBlock, /whaleport preferences/, 'CLI Quick start should not unconditionally call whaleport preferences')
 })

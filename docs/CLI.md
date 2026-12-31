@@ -83,6 +83,7 @@ whaleport wait SESSION [--timeout-ms MS | --until-done]
 whaleport result SESSION
 whaleport respond SESSION (--interaction-id ID | --call-id ID) ACTION
 whaleport respond [SESSION] --stdin
+whaleport preferences [--set [--content TEXT] [--expected-version VER] | --clear --expected-version VER]
 whaleport install cli|whaleport-cli|whaleport-mcp|whaleport-http
 whaleport mcp [--profile NAME]
 ```
@@ -99,7 +100,7 @@ whaleport mcp [--profile NAME]
 
 ## 操作命令与完整参数表
 
-以下 13 个操作命令均向 `stdout` 输出 JSON。
+以下 15 个底层操作（CLI 收敛为 14 个业务子命令，由单个 `preferences` 子命令承载读取及 `setPreferences` 写入/清空）均向 `stdout` 输出 JSON。
 
 ### 发现：`workspaces` / `models` / `permissions` / `sessions`
 
@@ -125,7 +126,22 @@ whaleport mcp [--profile NAME]
 
 | 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
 | --- | --- | --- | --- | --- |
-| `SESSION` | 否 | 位置参数（顶层会话 ID） | — | 省略时仅列出可用预设目录；传入时同时查询 `current.preset`（已知非自定义预设另含 `sandbox`、`approval`）。`options[]` 中带 `requiresConfirmation: true` 的预设须先向用户确认风险后再选用。 |
+| `SESSION` | 否 | 位置参数（顶层会话 ID） | — | 省略时仅列出可用预设目录；传入时同时查询 `current.preset`（已知非自定义预设另含 `sandbox`、`approval`）。`options[]` 中带 `requiresConfirmation: true` 的预设须先向用户确认风险后再选用。返回体另含可选的 `preferencesVersion`（逻辑版本号，无偏好或空文件为 `null`）或异常时的 `preferencesError`（出现时应停用旧缓存）。 |
+
+#### `preferences`
+
+读取共享的纯 Markdown 调用偏好（`~/.dsh/whaleport/preferences.md`），返回 `{ content, version, editable, profile }`。文件不存在、空文件或全空白时 `version` 为 `null`。单独读取时不得传写入参数。
+
+#### `setPreferences`
+
+CLI 通过 `whaleport preferences --set` 或 `whaleport preferences --clear` 调用底层 `setPreferences`（需在对应实例的 WhalePort 设置页开启「允许通过当前实例修改」，默认关闭）。偏好为自由文本，由调用方 Agent 按 Skill 理解执行，服务端不强制执行且不自动拼接进下游提示词。
+
+| 参数 | 必填 | 类型 / 取值 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `--set` | 二选一 | 布尔标志 | — | 写入偏好；与 `--clear` 互斥，拒绝空或纯空白内容（防上游管道异常误清空）。 |
+| `--clear` | 二选一 | 布尔标志 | — | 清空偏好；与 `--set`、`--content` 互斥，必须显式传 `--expected-version`。 |
+| `--content TEXT` | 否 | 字符串 | 从 stdin 读取 | 完整 Markdown 正文（上限 16 KiB UTF-8，读写统一去除前导 BOM 并规范化 CRLF）。 |
+| `--expected-version VER` | `--clear` 必填 | 16 位小写 hex | `--set` 省略时为 `null` | 当前逻辑版本号；不匹配时拒绝写入。 |
 
 #### `sessions`
 

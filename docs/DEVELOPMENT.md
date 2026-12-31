@@ -37,7 +37,7 @@ flowchart TB
         UI["设置页 (src/client.js)"]
     end
 
-    CLI -->|"POST /v1/*"| Index["src/index.js + src/tools.js<br/>认证与 13 工具校验"]
+    CLI -->|"POST /v1/*"| Index["src/index.js + src/tools.js<br/>认证与 15 工具校验"]
     HTTP -->|"POST /v1/* 或 /mcp"| Index
     UI -->|"/api/whaleport/settings"| Local["src/local.js<br/>连接配置 / 脚本 / Skill"]
 
@@ -46,9 +46,10 @@ flowchart TB
     Core --> DSH["DSH 宿主服务<br/>会话 / 模型 / 子代理 / Workflow / 权限"]
 ```
 
-- `src/client.js` 在宿主中加载设置页。`src/index.js` 注册宿主设置路由，管理回环监听、认证和端口，并将来源与标题前缀配置传给 `src/core.js`。`src/local.js` 处理连接文件路径、托管启动脚本和 Skill 目录链接。macOS 和 Windows 启动脚本共用 `SHIM_VERSION`。只有已安装的脚本需要更新时才递增这个数字。插件加载时将无版本标记的托管脚本视为版本 0，路径有效时只升级旧版本。
-- `bin/whaleport.mjs` 解析 CLI 参数，按需启动 stdio，并实现 CLI 长等待分片（单次 HTTP 最长 240 秒，支持最长 24 小时 `--timeout-ms` 与 `--until-done`，与 HTTP/MCP 单次 30 分钟校验分离）。`src/tools.js` 定义 13 个工具的共享参数校验和工具描述，两种 MCP 传输共用同一套定义。
+- `src/client.js` 在宿主中加载设置页。`src/index.js` 注册宿主设置路由，管理回环监听、认证和端口（`/v1/` 路由放宽为大小写字母，仍受工具白名单严格兜底），将来源、标题前缀和实时 `isPreferencesWritable` 读取函数传给 `src/core.js`，并通过独立的 `savePreferences` 动作供设置页写入共享偏好。`src/local.js` 处理连接文件路径、托管启动脚本、Skill 目录链接以及共享调用偏好文件 `~/.dsh/whaleport/preferences.md`（受限读取上限 `32 KiB + 4` 字节与规范化后 16 KiB 硬上限、BOM/CRLF 规范化、`sha256` 前 16 位逻辑版本、基于 `.recover` 互斥恢复与原子改名清理的跨进程写锁）。macOS 和 Windows 启动脚本共用 `SHIM_VERSION`。只有已安装的脚本需要更新时才递增这个数字。插件加载时将无版本标记的托管脚本视为版本 0，路径有效时只升级旧版本。
+- `bin/whaleport.mjs` 解析 CLI 参数，按需启动 stdio，并实现 CLI 长等待分片（单次 HTTP 最长 240 秒，支持最长 24 小时 `--timeout-ms` 与 `--until-done`，与 HTTP/MCP 单次 30 分钟校验分离）。`src/tools.js` 定义 15 个工具的共享参数校验（扩展支持可空联合类型、`allowEmpty` 仅用于 `setPreferences.content` 与 `pattern` 版本格式校验）与工具描述，标注全部工具的 `readOnlyHint`（`wait` 因领取审批并停止计时标为 `false`），两种 MCP 传输共用同一套定义。
 - `src/core.js` 对接工作区、模型、会话、子代理和 Workflow：
+  - `permissions` 在顶层返回可选的 `preferencesVersion`（未配置/空文件/全空白为 `null`）或异常时的 `preferencesError`，不改变 `models` / `workspaces` 数组结构且不影响原有 13 个操作；新增 `preferences`（只读，含 `editable` 与 `profile`）与 `setPreferences`（锁前预检与锁内实时复检 `preferencesWritable`，默认 `false`），不向 `dispatch` 隐式注入偏好。
   - 通过目标会话的 `agent.model.select/current` 设置并核对模型，避免调用会写入手动新建默认值的 `sessionController.selectModel`。
   - 派发时先设置会话权限与标题，再于 `prompt` 前登记交互模式与 `autoHandoff`，失败恢复原状态。模式与开关只保存在内存中。
   - `errorTracker` 监听 `llm/retry`、`turn/end`、`turn/start` 和 `session/disposed`，白名单透传宿主 `LlmFailure` 的 6 个字段至 `error` 与 `runtimeErrors`；`wait` 按本次快照精确标记已通知项，避免重复提醒或误标。
